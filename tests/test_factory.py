@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -952,3 +953,198 @@ def test_stop_hook_asks_to_commit_a_big_slice(py_project: Path) -> None:
     r = hook("stop", py_project, {})
     assert r.returncode == 2
     assert "uncommitted changed lines" in r.stderr
+
+
+# ----------------------------------------------------------------------------- C++ (CMake + CTest)
+
+CPP_FIXTURE = FIXTURES / "cpp-cmake-sample"
+CLANG_CHECKS = ("clang-format", "clang-tidy")
+
+
+def test_detect_cmake_stack() -> None:
+    assert factory.detect_stacks(CPP_FIXTURE) == ["cmake"]
+
+
+@pytest.mark.parametrize(
+    ("rel", "prod"),
+    [
+        ("src/dedup.cpp", True),
+        ("include/dedup/dedup.hpp", True),
+        ("apps/main.cc", True),
+        ("lib/x.c", True),
+        ("tests/dedup_test.cpp", False),
+        ("src/parser_test.cc", False),
+        ("src/ParserTest.cpp", False),
+        ("src/net/test_socket.cpp", False),
+        ("third_party/lib/x.cc", False),
+        ("build/factory/gen.cpp", False),
+        ("cmake-build-debug/gen.cpp", False),
+    ],
+)
+def test_cpp_production_code_classification(tmp_path: Path, rel: str, prod: bool) -> None:
+    assert factory.is_production_code(tmp_path, tmp_path / rel) is prod
+
+
+def cpp_project(tmp_path: Path) -> Path:
+    root = tmp_path / "cpp"
+    shutil.copytree(CPP_FIXTURE, root, ignore=shutil.ignore_patterns("build"))
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], cwd=root, check=True)
+    assert run_cli(root, "init").returncode == 0
+    return root
+
+
+def test_cmake_gate_uses_factory_preset_and_reports_junit(tmp_path: Path) -> None:
+    root = cpp_project(tmp_path)
+    checks = {c.name: c for c in factory.gate_checks(root)}
+    assert list(checks) == ["clang-format", "cmake configure", "cmake build", "clang-tidy", "ctest"]
+    configure = checks["cmake configure"].argv
+    assert configure is not None
+    assert configure[1:] == ["--preset", "factory"]
+    assert factory.cmake_build_dir(root) == root / "build" / "factory"
+    ctest = checks["ctest"].argv
+    assert ctest is not None
+    assert str(root / ".factory/reports/ctest.xml") in ctest
+    tidy = checks["clang-tidy"]
+    assert tidy.argv is None or tidy.argv[-1:] == ["src/dedup.cpp"]  # production translation units only
+
+
+def test_cmake_gate_without_preset_configures_sanitizers(tmp_path: Path) -> None:
+    root = cpp_project(tmp_path)
+    (root / "CMakePresets.json").unlink()
+    configure = {c.name: c for c in factory.gate_checks(root)}["cmake configure"].argv
+    assert configure is not None
+    assert "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON" in configure
+    assert any("-fsanitize=address,undefined" in a for a in configure)
+
+
+def test_cmake_gate_fails_closed_without_clang_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = cpp_project(tmp_path)
+    monkeypatch.setattr(factory, "_cpp_tool", lambda _root, _tool: None)
+    checks = [c for c in factory.gate_checks(root) if c.name in CLANG_CHECKS]
+    ok, report = factory.run_checks(root, checks)
+    assert not ok
+    assert "clang-format not found (.factory/factory install-cpp-tools)" in report
+
+
+def test_post_edit_runs_clang_format_on_cpp_file(tmp_path: Path) -> None:
+    root = cpp_project(tmp_path)
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    log = tmp_path / "calls.log"
+    stub = stub_dir / "clang-format"
+    stub.write_text(f'#!/usr/bin/env bash\necho "$@" >> {log}\n')
+    stub.chmod(0o755)
+    payload = {"cwd": str(root), **edit(root, "src/dedup.cpp")}
+    e = env() | {"PATH": f"{stub_dir}:{env()['PATH']}"}
+    r = subprocess.run(
+        [sys.executable, str(SCRIPT), "hook-post"], input=json.dumps(payload), env=e, capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr
+    assert f"-i {root / 'src/dedup.cpp'}" in log.read_text()
+
+
+def test_check_layers_flags_forbidden_include(tmp_path: Path) -> None:
+    root = cpp_project(tmp_path)
+    tool = [sys.executable, str(root / "tools/check_layers.py"), str(root / "layers.json")]
+    assert subprocess.run(tool, capture_output=True, text=True).returncode == 0
+    (root / "tests/helpers.hpp").write_text("#pragma once\n")
+    (root / "src/bad.cpp").write_text('#include "dedup/dedup.hpp"\n#include "../tests/helpers.hpp"\n')
+    r = subprocess.run(tool, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert 'src/bad.cpp: layer "dedup" may not include "../tests/helpers.hpp" (layer "tests")' in r.stdout
+
+
+needs_cmake = pytest.mark.skipif(
+    not (shutil.which("cmake") and shutil.which("ninja") and shutil.which("c++")), reason="cmake/ninja/c++ missing"
+)
+needs_clang_tools = pytest.mark.skipif(
+    not (shutil.which("clang-format") and shutil.which("clang-tidy")),
+    reason="clang-format/clang-tidy missing (.factory/factory install-cpp-tools)",
+)
+
+
+@pytest.fixture(scope="module")
+def built_cpp(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """One real ASan/UBSan build of the C++ fixture, shared by the toolchain tests (each restores what it edits)."""
+    root = cpp_project(tmp_path_factory.mktemp("cppbuild"))
+    ok, report = factory.run_checks(root, build_checks(root))
+    assert ok, report
+    return root
+
+
+def build_checks(root: Path) -> list[factory.Check]:
+    return [c for c in factory.gate_checks(root) if c.name not in CLANG_CHECKS]
+
+
+def with_edit(path: Path, old: str, new: str) -> str:
+    original = path.read_text()
+    assert old in original
+    path.write_text(original.replace(old, new))
+    return original
+
+
+@needs_cmake
+def test_cpp_build_and_tests_green(built_cpp: Path) -> None:
+    ok, report = factory.run_checks(built_cpp, build_checks(built_cpp))
+    assert ok, report
+    assert factory.skipped_tests(built_cpp, since=0) == []
+
+
+@needs_cmake
+def test_cpp_gate_detects_seeded_dedup_bug(built_cpp: Path) -> None:
+    src = built_cpp / "src/dedup.cpp"
+    original = with_edit(
+        src, "    if (!claimed_.insert(request_id).second) {", "    if (false && !claimed_.insert(request_id).second) {"
+    )
+    try:
+        ok, report = factory.run_checks(built_cpp, build_checks(built_cpp))
+    finally:
+        src.write_text(original)
+    assert not ok
+    assert "V03_DuplicateDuringApplyWindowIsNotReapplied" in report
+
+
+@needs_cmake
+def test_cpp_gate_rejects_skipped_gtest(built_cpp: Path) -> None:
+    test = built_cpp / "tests/dedup_test.cpp"
+    original = with_edit(
+        test,
+        "}  // namespace\n}  // namespace dedup",
+        'TEST(Dedup, NotYet) { GTEST_SKIP() << "todo"; }\n\n}  // namespace\n}  // namespace dedup',
+    )
+    since = time.time() - 1
+    try:
+        ok, report = factory.run_checks(built_cpp, build_checks(built_cpp))
+        skipped = factory.skipped_tests(built_cpp, since=since)
+    finally:
+        test.write_text(original)
+    assert ok, report  # ctest itself passes a skip...
+    assert any("Dedup.NotYet" in s for s in skipped)  # ...which the factory gate rejects
+
+
+@needs_cmake
+def test_cpp_gate_enforces_layers(built_cpp: Path) -> None:
+    helper = built_cpp / "tests/helpers.hpp"
+    helper.write_text("#pragma once\n")
+    src = built_cpp / "src/dedup.cpp"
+    original = with_edit(
+        src, '#include "dedup/dedup.hpp"\n', '#include "dedup/dedup.hpp"\n#include "../tests/helpers.hpp"\n'
+    )
+    try:
+        ok, report = factory.run_checks(built_cpp, build_checks(built_cpp))
+    finally:
+        src.write_text(original)
+        helper.unlink()
+    assert not ok
+    assert "layers" in report
+
+
+@needs_cmake
+@needs_clang_tools
+def test_cpp_full_gate_green_with_clang_tools(built_cpp: Path) -> None:
+    ok, report = factory.run_gate(built_cpp)
+    assert ok, report
+    assert "✓ clang-format" in report
+    assert "✓ clang-tidy" in report

@@ -14,7 +14,7 @@ Prerequisites: spec, verification and architecture approved. Run `.factory/facto
 1. **Draft with the `api-designer` subagent.** It fills `design/api.md` and writes the contract artifact under `design/api/`:
    - HTTP: `design/api/openapi.yaml` (start from `${CLAUDE_PLUGIN_ROOT}/templates/design/openapi.yaml`)
    - events: `asyncapi.yaml`; gRPC: `*.proto`
-   - library: a `.pyi` stub or a Java interface file with the public signatures and docstrings/Javadoc
+   - library: a `.pyi` stub, a Java interface file, or a C++ header (`design/api/*.hpp`) with the public signatures and docs
    List each file (or a directory) in the `artifacts:` frontmatter. Approval hashes them, so editing any of them invalidates it.
 2. **Cover every AC.** Each operation names the AC(s) it serves. Each error path in the spec maps to a documented error.
 3. **Settle the cross-cutting rules:**
@@ -25,6 +25,7 @@ Prerequisites: spec, verification and architecture approved. Run `.factory/facto
 4. **Conformance checks** (`DC-API-NN`), generated from the artifact wherever possible:
    - Python: schemathesis or openapi-core response validation; mypy `stubtest` for `.pyi` stubs
    - Java: swagger-request-validator / RestAssured against the OpenAPI file; the implementation `implements` the approved interface
+   - C++: a compile-time conformance test. It includes the real header and `static_assert`s the approved signatures (`std::is_same_v<decltype(&Foo::Bar), Ret (Foo::*)(Args…)>`, `noexcept`, constness). An HTTP service is checked against the OpenAPI file by a contract test in CTest.
    - breaking-change diff (oasdiff, buf breaking) against the last released contract
 5. **Not applicable?** No new or changed interface → `applies: no` with a `reason:`.
 6. **Approval.** Summarise the operations, the error model and the compatibility promise. Ask the user to run `! .factory/factory approve api`.

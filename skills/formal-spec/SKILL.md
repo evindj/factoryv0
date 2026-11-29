@@ -25,7 +25,7 @@ Run `.factory/factory stage formal`. Delegate the heavy lifting to the `spec-mod
    - Keep the probe and seeded-bug configs. Each run writes `<Name>.<Cfg>.model-check.log`, and all of them must pass and match the current spec.
    - Real example: in `fixtures/formal-sample/Dedup.tla` TLC found that the first "fixed" design acknowledged a duplicate while the original was still being applied (`AckedImpliesApplied`, a 7-step trace). Unit tests had encoded that behaviour as correct.
 4. **Link spec to code.** Add `DC-ARCH-NN` rows (dimension `formal`) to design/architecture.md for the items below. This is a change to an approved doc, so open a revision first (`revise architecture --from formal "link model properties"`).
-   - each invariant → a property-based / stateful test (Hypothesis `RuleBasedStateMachine`, jqwik actions) that checks the same predicate on the implementation, plus a cheap runtime assertion where sensible;
+   - each invariant → a property-based / stateful test (Hypothesis `RuleBasedStateMachine`, jqwik actions, RapidCheck `rc::state` in C++) that checks the same predicate on the implementation, plus a cheap runtime assertion where sensible;
    - each counterexample TLC found → a deterministic regression test that replays that interleaving;
    - fault injection matching the modelled environment (Testcontainers + Toxiproxy: partitions, latency, drops);
    - optionally, trace validation: the implementation logs state transitions and a checker validates them against the spec's Next relation.

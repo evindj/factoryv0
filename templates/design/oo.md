@@ -10,7 +10,7 @@ Input: approved spec.md, verification.md and the earlier design docs. This is th
 The class and package structure below is what TDD implements. Diverging from it requires revising this doc.
 
 ## 1. Modules / packages & dependency rules
-<!-- Layers (e.g. domain ← application ← adapters), allowed dependency direction. These become ArchUnit / import-linter rules. -->
+<!-- Layers (e.g. domain ← application ← adapters), allowed dependency direction. These become ArchUnit / import-linter / check_layers rules. -->
 
 | Module / package | Responsibility | May depend on | Must not depend on |
 |------------------|----------------|---------------|--------------------|
@@ -41,7 +41,7 @@ classDiagram
 | D-OO-1 |          |                         |     |
 
 ## 8. Design-conformance checks
-At least one `architecture` row: an ArchUnit test (Java) or an import-linter contract (Python, run by the gate as `lint-imports`).
+At least one `architecture` row: an ArchUnit test (Java), an import-linter contract (Python, run by the gate as `lint-imports`), or a `layers.json` rule checked by `tools/check_layers.py` (C++, the `layers` CTest).
 
 | ID       | Decision | Dimension    | What exactly is checked | How (technique / tool) | Automated? | Command / location |
 |----------|----------|--------------|-------------------------|------------------------|------------|--------------------|

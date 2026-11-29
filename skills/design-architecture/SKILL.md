@@ -19,7 +19,7 @@ Prerequisites: spec.md and verification.md approved (`.factory/factory status`).
 4. **Conformance checks.** Add `DC-ARCH-NN` rows that prove the code follows this design. Examples:
    - fault injection per failure-mode row (Testcontainers + Toxiproxy, or a fake dependency that fails on cue)
    - tests asserting the configured timeouts and retry limits
-   - module-boundary rules (ArchUnit / import-linter)
+   - module-boundary rules (ArchUnit / import-linter / check_layers)
    - metrics and health endpoints present
    These rows are not V-rows. They check the *design*. Spec behaviour stays in verification.md.
 5. **Not applicable?** For a change with no architectural impact (e.g. a pure function inside one module), set `applies: no` with a one-line `reason:`. `formal:` must still be decided.

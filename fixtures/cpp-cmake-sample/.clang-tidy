@@ -1,0 +1,21 @@
+# Bug-oriented checks; every finding fails the gate.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -readability-magic-numbers,
+  -readability-identifier-length,
+  -modernize-use-trailing-return-type,
+  -misc-include-cleaner,
+  -misc-no-recursion
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(include|src)/.*'
+FormatStyle: file

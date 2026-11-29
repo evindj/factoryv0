@@ -21,7 +21,7 @@ Prerequisites: spec, verification, architecture and api approved. Run `.factory/
    - Choose the tool: Flyway/Liquibase (Java) or Alembic (Python).
    - Plan the expand/contract steps, backfill and rollback.
    - Changes must be safe with old and new code running side by side.
-6. **Conformance checks** (`DC-DATA-NN`), on the real engine via Testcontainers:
+6. **Conformance checks** (`DC-DATA-NN`), on the real engine: Testcontainers (Python/Java), or for C++ a database container started by a CTest fixture (`FIXTURES_SETUP` / `FIXTURES_REQUIRED`):
    - migrate from scratch and from the previous release
    - the resulting schema equals `schema.sql`
    - every constraint rejects a violating write

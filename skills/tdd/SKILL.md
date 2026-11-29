@@ -38,6 +38,12 @@ For slice S-n, work through its rows only. Don't start the next slice's behaviou
 - If the code can't follow the approved design (a missing type, a wrong boundary, a contract that doesn't fit), stop and loop back with `revise <doc> --from tdd "<why>"`. Revise the design doc and its artifact, explain why, and get re-approval (then re-confirmation of the later docs). Never let the code silently diverge.
 - A skipped test verifies nothing. The gate fails on any skipped test in fresh JUnit-XML reports (pytest, surefire, Gradle) unless the human lists it under `allow_skipped` in `.factory/config.json`.
 - jqwik gotcha: a `@Property` carrying JUnit annotations (`@DisplayName`, `@Test`) is silently skipped. Use jqwik's `@Label`.
+- C++:
+  - Name tests after the row: `TEST(Dedup, V03_DuplicateDuringApplyWindowIsNotReapplied)`, `RC_GTEST_PROP(Dedup, V02_…, ())`.
+  - A compile or link error is not a valid red. Declare the function or class first (returning a wrong value or throwing), then get a behavioural red.
+  - ASan/UBSan reports are failures. Never silence one with `__attribute__((no_sanitize))` or suppression files unless the user agrees (ACCEPTED-RISK).
+  - For concurrency rows, also run the `tsan` preset: `cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan`. Its emulator setting runs the tests under `setarch -R`, because GCC's TSan crashes with high-entropy ASLR.
+  - Keep the RapidCheck failure line (`Falsifiable after N tests … seed`) as an explicit regression test.
 - Red must fail *for the right reason*: if the first red is an ImportError or compile error, add the minimal API stub (keeping the old behaviour) and get a behavioural red.
 - **Manual** rows: do not fake them. Leave them for the evidence stage, where the human performs or witnesses them.
 

@@ -40,6 +40,7 @@ The machine-readable artifact **is** the contract. Editing it invalidates this a
 The implementation must match the artifact. Prefer checks generated from it:
 - Python: schemathesis / openapi-core response validation, mypy `stubtest` against the `.pyi`
 - Java: swagger-request-validator / RestAssured with the OpenAPI file, compile-time conformance to the interface
+- C++: `static_assert` signature checks against the approved header in `design/api/*.hpp`; contract tests in CTest for services
 - Both: breaking-change diff (oasdiff, buf breaking) against the previous released contract
 
 | ID        | Decision | Dimension | What exactly is checked | How (technique / tool) | Automated? | Command / location |

@@ -9,7 +9,7 @@ This project uses the `software-factory` plugin. Feature work always goes throug
    1. `architecture.md`: high-level architecture and resiliency (failure modes, timeouts, retries, idempotency), plus the formal-spec decision
    2. `api.md`: the contract, with a machine-readable artifact (OpenAPI / proto / AsyncAPI / stub)
    3. `data.md`: persistence design, with a schema/migrations artifact
-   4. `oo.md`: object-oriented design, with ArchUnit / import-linter rules
+   4. `oo.md`: object-oriented design, with ArchUnit / import-linter / check_layers rules
 
    A phase that doesn't apply says `applies: no` with a `reason:` and is still approved.
    After oo, the `design-reviewer` subagent checks that the six documents agree (convergence).

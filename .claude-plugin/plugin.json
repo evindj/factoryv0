@@ -1,7 +1,7 @@
 {
   "name": "software-factory",
-  "version": "0.3.0",
-  "description": "Verification-first software factory for Java and Python: spec -> verification design -> architecture/resiliency, API, data and OO design -> optional formal spec -> stack plan -> TDD as Sapling stacks of small commits -> evidence, every stage gated and enforced by hooks.",
+  "version": "0.4.0",
+  "description": "Verification-first software factory for Python, Java and C++: spec -> verification design -> architecture/resiliency, API, data and OO design -> optional formal spec -> stack plan -> TDD as Sapling stacks of small commits -> evidence, every stage gated and enforced by hooks.",
   "author": {
     "name": "innocent"
   },
@@ -11,7 +11,9 @@
     "specs",
     "tla+",
     "java",
-    "python"
+    "python",
+    "cpp",
+    "cmake"
   ],
   "license": "MIT"
 }

@@ -2,6 +2,6 @@
   "name": "software-factory",
   "owner": { "name": "innocent" },
   "plugins": [
-    { "name": "software-factory", "source": "./", "description": "Verification-first software factory for Java and Python." }
+    { "name": "software-factory", "source": "./", "description": "Verification-first software factory for Python, Java and C++." }
   ]
 }

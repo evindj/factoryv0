@@ -15,6 +15,7 @@ You are an object-oriented designer. You get a feature directory with every earl
 7. **Seams.** Verification needs fakes for the clock, randomness and I/O, and needs fault-injection points. Name the interfaces.
 8. **Conformance checks.** At least one `DC-OO-NN` row with dimension `architecture`, and write the rule itself now:
    - Java: an ArchUnit test under `src/test/java/...`
+   - C++: one CMake library target per layer with the allowed `target_link_libraries` direction, plus `layers.json` checked by `tools/check_layers.py` (the `layers` CTest)
    - Python: an import-linter contract in `pyproject.toml`, which the gate runs as `lint-imports`
    Add rows for invariant-rejection tests and type-level checks.
 9. Trivial change inside one existing class → `applies: no` with a precise `reason:`.

@@ -18,13 +18,13 @@ Every row gets an ID (`V-NN`). evidence.md must later show a PASS, MANUAL-PASS o
 
 Dimensions to consider for **every** criterion. Write "n/a: <reason>" in the notes below rather than skipping one silently:
 - **functional**: unit, integration, end-to-end
-- **property**: invariants over generated inputs (Hypothesis / jqwik); round-trips, idempotence, ordering, conservation
+- **property**: invariants over generated inputs (Hypothesis / jqwik / RapidCheck); round-trips, idempotence, ordering, conservation
 - **edge**: empty, boundary, malformed, huge, unicode, timeouts, partial failure, retries
 - **contract**: externally observable interface promised by the spec (outputs, error codes, compatibility)
-- **static**: types (mypy --strict / javac + ErrorProne), lint (architecture rules belong to the design docs as DC-rows)
-- **concurrency**: races, deadlock, ordering, resource leaks, cancellation
+- **static**: types (mypy --strict / javac + ErrorProne / -Werror + clang-tidy), lint (architecture rules belong to the design docs as DC-rows)
+- **concurrency**: races, deadlock, ordering, resource leaks, cancellation (C++: ThreadSanitizer via the `tsan` preset)
 - **non-functional**: performance budget, memory, security (input validation, authz, secrets), observability
-- **strength**: mutation testing (mutmut / PIT) on the touched code. Would the tests notice a broken implementation?
+- **strength**: mutation testing (mutmut / PIT / Mull) on the touched code. Would the tests notice a broken implementation?
 - **manual**: anything that can't be automated, with exact steps and the expected observation
 
 ## 2. Dimension notes

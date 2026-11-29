@@ -1,6 +1,6 @@
 # software-factory
 
-A Claude Code plugin for writing Java and Python software with high confidence.
+A Claude Code plugin for writing Python, Java and C++ software with high confidence.
 Each feature goes through gated stages, and hooks enforce the gates, so they don't depend on the model remembering to follow them.
 
 ```
@@ -19,7 +19,7 @@ spec ─▶ verification ─▶ architecture+resiliency ─▶ API ─▶ data �
 | High-level architecture & resiliency | `architecture.md` | – | fault injection per failure mode, timeout/retry config tests, module boundaries; also holds the formal-spec decision |
 | API | `api.md` | `openapi.yaml` / AsyncAPI / `.proto` / `.pyi` stub / Java interface | contract tests generated from the artifact, breaking-change diff |
 | Persistence | `data.md` | `schema.sql` / migrations | migrations on the real DB (Testcontainers), schema diff vs `schema.sql`, constraint tests |
-| Object-oriented | `oo.md` | – | at least one ArchUnit / import-linter rule, which runs in the gate |
+| Object-oriented | `oo.md` | – | at least one ArchUnit / import-linter / check_layers rule, which runs in the gate |
 
 There are **two layers of checks**:
 - **V-rows** prove the spec. They are derived from the spec alone, so they don't share the design's blind spots and they survive a redesign.
@@ -42,7 +42,7 @@ claude plugin marketplace add /path/to/software-factory
 claude plugin install software-factory@software-factory
 ```
 
-Then, inside a Java or Python project:
+Then, inside a Python, Java or C++ (CMake) project:
 
 ```
 > /software-factory:factory enable the factory here
@@ -77,6 +77,7 @@ The same goes for `verification`, `architecture`, `api`, `data` and `oo`, in tha
 | `gate` | anyone | format check + lint + types + tests |
 | `record-red V-NN "<cmd>"` | Claude | run a check that must fail and log it to `tdd-log.md` |
 | `model-check <Spec.tla> [--config X.cfg] [--expect-violation P]` | Claude | run TLC, write `<Spec>[.<Cfg>].model-check.log`; `--expect-violation` is for vacuity probes and seeded bugs |
+| `install-cpp-tools [--force]` | anyone | pip-install clang-format, clang-tidy and gcovr into `~/.local/share/software-factory/cpp-tools` and link them into `~/.local/bin` (no sudo) |
 | `install-sapling [--force]` | anyone | install Sapling (`sl`) under `~/.local` (no sudo); set `ui.username` from git and ReviewStack as the PR domain |
 | `commit S-n [-m …]` | Claude | commit the working copy as slice S-n: new non-generated files added, size ≤ max, gate green, message `[S-n] <title>` |
 | `stack-check` | anyone | each commit in the stack: known `[S-n]` tag, ≤ max lines, gate green when checked out alone; average ≤ target; in evidence, every slice committed |
@@ -91,7 +92,7 @@ All hooks do nothing in projects without `.factory/`.
 | PreToolUse Edit/Write | production code (`src/**/*.py` outside tests, `src/main/**`) is blocked until all six documents (spec, verification, architecture, api, data, oo) are approved and unchanged, including design artifacts, no revision is open, `formal:` is decided in architecture.md, and required formal specs pass model checking on their current content |
 | PreToolUse Bash/Write | Claude cannot run `approve`/`spike`/`submit`, `sl pr submit`, `sl push` or `git push`, or write `.factory/approvals.json` |
 | PostToolUse Edit/Write | format + lint the touched file (ruff, or Spotless via mvnw/gradlew); lint failures go back to Claude |
-| Stop | full gate (also fails on any **skipped** test in fresh JUnit-XML reports, unless allowed) : ruff format/check, mypy, pytest, `lint-imports` (when import-linter is configured), or `mvn verify` / `gradle check` (ArchUnit runs here); must pass before Claude can say it's done; in the tdd stage it also blocks when more than the per-commit maximum is left uncommitted; during the evidence stage `evidence.md` must also be complete. Skipped when nothing changed since the last green run; gives up loudly after 3 attempts |
+| Stop | full gate (also fails on any **skipped** test in fresh JUnit-XML reports, unless allowed) : ruff format/check, mypy, pytest, `lint-imports` (when import-linter is configured), `mvn verify` / `gradle check` (ArchUnit runs here), or for CMake: clang-format, configure with ASan+UBSan and warnings as errors, build, clang-tidy, ctest (the `layers` rule runs here); must pass before Claude can say it's done; in the tdd stage it also blocks when more than the per-commit maximum is left uncommitted; during the evidence stage `evidence.md` must also be complete. Skipped when nothing changed since the last green run; gives up loudly after 3 attempts |
 
 Override commands and stack sizes per project in `.factory/config.json`:
 ```json
@@ -102,8 +103,9 @@ Override commands and stack sizes per project in `.factory/config.json`:
 ## Toolchain baselines
 - `templates/python/pyproject.toml`: uv, pytest, Hypothesis, ruff (bug-oriented rules), mypy --strict, coverage, mutmut, import-linter
 - `templates/java/maven/` and `templates/java/gradle/`: JUnit 5, AssertJ, jqwik, ArchUnit, Spotless (google-java-format), ErrorProne + NullAway, JaCoCo, PIT
+- `templates/cpp/cmake/`: CMake ≥ 3.25 + CTest, C++20, GoogleTest and RapidCheck (pinned and fetched), presets `factory` (ASan+UBSan, -Werror), `tsan` and `coverage` (gcovr), `.clang-format`, `.clang-tidy`, and `layers.json` + `tools/check_layers.py` for architecture rules. Tools: CMake, Ninja and a C++20 compiler from the system (`sudo apt install cmake ninja-build g++`). clang-format, clang-tidy and gcovr come from pip without sudo: `.factory/factory install-cpp-tools` puts them in a private venv and links them into `~/.local/bin`. libFuzzer and Mull need `clang`.
 - `templates/formal/`: TLA+ module and .cfg skeleton, Alloy skeleton
-- Tool lookup: project wrapper (`mvnw`/`gradlew`, `uv`, `.venv`), then `PATH`, then the plugin's git-ignored `.tools/` (`apache-maven-*`, `gradle-*`, `tla2tools.jar`). TLC can also use `TLA2TOOLS_JAR` or `~/.factory/tla2tools.jar`.
+- Tool lookup: project wrapper (`mvnw`/`gradlew`, `uv`, `.venv`), then `PATH` (cmake, ctest, clang-format and clang-tidy come from `PATH` or the project `.venv`), then the plugin's git-ignored `.tools/` (`apache-maven-*`, `gradle-*`, `tla2tools.jar`). TLC can also use `TLA2TOOLS_JAR` or `~/.factory/tla2tools.jar`.
 
 ## Layout
 ```
@@ -121,4 +123,5 @@ python3 -m venv .venv && .venv/bin/pip install pytest hypothesis mypy ruff
 The fixtures are the factory's own verification targets:
 - `fixtures/python-sample`: real ruff/mypy/pytest runs, including a regression test derived from a TLC counterexample
 - `fixtures/java-*-sample`: build tools are stubbed in unit tests. `.factory/factory gate` there runs real `mvn verify` / `gradle check` (ErrorProne, Spotless, JUnit + jqwik, JaCoCo). `mvn org.pitest:pitest-maven:mutationCoverage` gives 12/12 mutants killed.
-- `fixtures/formal-sample`: `Dedup.tla` passes, including liveness. `DedupRace.cfg` (seeded check-then-act race) and `DedupProbe.cfg` (vacuity probe) must report violations. The Python and Java regression tests V-03/V-04 replay the two counterexamples TLC found.
+- `fixtures/cpp-cmake-sample`: the same DedupProcessor in C++20, with GoogleTest V-01..V-06 (incl. the TLC counterexample replays), a RapidCheck property, a multi-threaded test (run it under `ctest --preset tsan`), and a `layers` rule. The factory's tests build it for real (ASan+UBSan). They check that the seeded check-then-act bug fails V-03, that a `GTEST_SKIP` fails the gate, and that a forbidden include fails `layers`.
+- `fixtures/formal-sample`: `Dedup.tla` passes, including liveness. `DedupRace.cfg` (seeded check-then-act race) and `DedupProbe.cfg` (vacuity probe) must report violations. The Python, Java and C++ regression tests V-03/V-04 replay the two counterexamples TLC found.

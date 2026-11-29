@@ -16,6 +16,7 @@ Run `.factory/factory stage evidence`. From now on the Stop hook also requires `
 4. **Mutation testing** on the touched modules:
    - Python: `mutmut run --paths-to-mutate <touched files>` then `mutmut results`
    - Java: `mvn org.pitest:pitest-maven:mutationCoverage -DtargetClasses=<pkg>.*` or `./gradlew pitest`
+   - C++: Mull (`mull-runner`, needs clang) when available. Without clang, the `test-auditor`'s sabotage spot-checks are the strength evidence: record them as such. Coverage: `cmake --preset coverage && cmake --build --preset coverage && ctest --preset coverage && gcovr -r . build/coverage`.
    Each surviving mutant is either killed by a new or improved test (going back through red/green) or explained as equivalent. Record the numbers.
 5. **Fill evidence.md.** One table row per V-row and per DC-row (in the *Design conformance* table): `PASS` with the command and the key line of output (test name, counts, p99), `MANUAL-PASS` with who observed what, or `ACCEPTED-RISK` with the user's explicit agreement and the reason. Never write PASS for something you didn't run in this stage.
 6. **Manual rows:** give the user the exact steps and the expected observation, and let them confirm.

@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Drive a feature through the verification-first software factory (spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → TDD → evidence), every stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Java or Python project.
+description: Drive a feature through the verification-first software factory (spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → TDD → evidence), every stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Python, Java or C++ (CMake) project.
 ---
 
 # Software factory orchestrator
@@ -12,7 +12,7 @@ If the project has no `.factory/` directory, ask the user whether to enable the 
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/factory.py" init`
 This creates `.factory/` (state + the `.factory/factory` CLI shim), `docs/specs/`, and a CLAUDE.md section.
 Install Sapling if `init` reports it missing: `.factory/factory install-sapling` (user-local; it works inside the existing git checkout).
-If the static tooling is missing, offer the baselines in `${CLAUDE_PLUGIN_ROOT}/templates/python/` or `templates/java/`.
+If the static tooling is missing, offer the baselines in `${CLAUDE_PLUGIN_ROOT}/templates/python/`, `templates/java/` or `templates/cpp/cmake/`. C++ needs CMake, Ninja and a compiler from the system (ask the user to run `sudo apt install cmake ninja-build g++` if missing). Install clang-format, clang-tidy and gcovr with `.factory/factory install-cpp-tools` (pip, no sudo).
 
 Always check where things stand first: `.factory/factory status`.
 
@@ -34,7 +34,7 @@ Each stage ends at a gate. Do not start the next stage until the gate passes. An
 
 **Two layers of checks.**
 - **V-rows** (verification.md) prove the *spec*. They are written before any design and must not depend on it.
-- **DC-rows** (each design doc) prove the code follows the *design*. Examples: contract tests from the OpenAPI file, migration and schema tests, ArchUnit / import-linter rules, fault injection for the resiliency table.
+- **DC-rows** (each design doc) prove the code follows the *design*. Examples: contract tests from the OpenAPI file, migration and schema tests, ArchUnit / import-linter / check_layers rules, fault injection for the resiliency table.
 
 Every design phase is approved, even one that doesn't apply: it then says `applies: no` with a `reason:`. Editing a design artifact (openapi.yaml, schema.sql, …) invalidates its document's approval.
 

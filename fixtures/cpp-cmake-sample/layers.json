@@ -1,0 +1,7 @@
+{
+  "include_dirs": ["include"],
+  "layers": [
+    {"name": "dedup", "paths": ["include/dedup", "src"], "may_include": []},
+    {"name": "tests", "paths": ["tests"], "may_include": ["dedup"]}
+  ]
+}

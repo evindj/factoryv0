@@ -323,6 +323,8 @@ def detect_stacks(root: Path) -> list[str]:
         stacks.append("maven")
     if (root / "build.gradle").exists() or (root / "build.gradle.kts").exists():
         stacks.append("gradle")
+    if (root / "CMakeLists.txt").exists():
+        stacks.append("cmake")
     return stacks
 
 
@@ -364,6 +366,148 @@ class Check:
     missing: str = ""
 
 
+CPP_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".ipp", ".inl")
+CPP_TU_SUFFIXES = (".c", ".cc", ".cpp", ".cxx")
+CPP_TEST_DIRS = {"test", "tests", "testing"}
+CPP_VENDOR_DIRS = {"third_party", "external", "extern", "vendor", "_deps"}
+CPP_TEST_NAME = re.compile(r"(^test_|_tests?\.|_unittest\.|Test\.)")
+CPP_INSTALL_HINT = ".factory/factory install-cpp-tools"
+
+
+def _cpp_tool(root: Path, tool: str) -> str | None:
+    found = shutil.which(tool)
+    if found:
+        return found
+    cand = root / ".venv" / "bin" / tool
+    return str(cand) if cand.exists() else None
+
+
+def _is_cpp_build_dir(part: str) -> bool:
+    return part.startswith(("build", "cmake-build-")) or part in CPP_VENDOR_DIRS
+
+
+def is_cpp_test(rel: Path) -> bool:
+    return bool(set(rel.parts) & CPP_TEST_DIRS) or bool(CPP_TEST_NAME.search(rel.name))
+
+
+def cpp_files(root: Path, tu_only: bool = False, include_tests: bool = True) -> list[str]:
+    """Project C/C++ sources (tracked + untracked, not ignored), excluding build output and vendored code."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-co", "--exclude-standard"], cwd=root, capture_output=True, text=True, timeout=60
+    )
+    names = (
+        proc.stdout.splitlines()
+        if proc.returncode == 0
+        else [str(f.relative_to(root)) for f in root.rglob("*") if f.is_file()]
+    )
+    out = []
+    for name in sorted(set(names)):
+        rel = Path(name)
+        if not name.endswith(CPP_TU_SUFFIXES if tu_only else CPP_SUFFIXES):
+            continue
+        if any(_is_cpp_build_dir(part) for part in rel.parts[:-1]) or set(rel.parts) & GENERATED_DIRS:
+            continue
+        if not include_tests and is_cpp_test(rel):
+            continue
+        if (root / rel).is_file():
+            out.append(name)
+    return out
+
+
+def cmake_factory_preset(root: Path) -> dict[str, Any] | None:
+    """The `factory` configure preset (with inherited fields merged), if CMakePresets.json defines one."""
+    path = root / "CMakePresets.json"
+    if not path.exists():
+        return None
+    try:
+        presets = {p["name"]: p for p in json.loads(path.read_text()).get("configurePresets", [])}
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    if "factory" not in presets:
+        return None
+
+    def merged(name: str) -> dict[str, Any]:
+        preset = presets.get(name, {})
+        parents = preset.get("inherits", [])
+        out: dict[str, Any] = {}
+        for parent in [parents] if isinstance(parents, str) else parents:
+            out.update(merged(parent))
+        out.update(preset)
+        return out
+
+    return merged("factory")
+
+
+def cmake_build_dir(root: Path) -> Path:
+    preset = cmake_factory_preset(root)
+    raw = (preset or {}).get("binaryDir")
+    if not raw:
+        return root / "build" / "factory"
+    raw = raw.replace("${sourceDir}", str(root)).replace("${presetName}", "factory")
+    raw = raw.replace("${sourceDirName}", root.name)
+    path = Path(raw)
+    return path if path.is_absolute() else root / path
+
+
+def cmake_checks(root: Path) -> list[Check]:
+    """clang-format, configure (ASan+UBSan, -Werror), build, clang-tidy, ctest (JUnit for the skip check)."""
+    checks: list[Check] = []
+    build = cmake_build_dir(root)
+    cmake, ctest = shutil.which("cmake"), shutil.which("ctest")
+    fmt, tidy = _cpp_tool(root, "clang-format"), _cpp_tool(root, "clang-tidy")
+    sources = cpp_files(root)
+    if sources:
+        checks.append(
+            Check(
+                "clang-format",
+                [fmt, "--dry-run", "--Werror", *sources] if fmt else None,
+                f"clang-format not found ({CPP_INSTALL_HINT})",
+            )
+        )
+    if cmake_factory_preset(root):
+        configure = [cmake, "--preset", "factory"] if cmake else None
+    else:
+        flags = "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+        configure = (
+            [
+                cmake,
+                "-S",
+                str(root),
+                "-B",
+                str(build),
+                *(["-G", "Ninja"] if shutil.which("ninja") else []),
+                "-DCMAKE_BUILD_TYPE=Debug",
+                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                "-DCMAKE_COMPILE_WARNING_AS_ERROR=ON",
+                f"-DCMAKE_CXX_FLAGS={flags}",
+                f"-DCMAKE_C_FLAGS={flags}",
+            ]
+            if cmake
+            else None
+        )
+    missing = "cmake not found (sudo apt install cmake ninja-build)"
+    checks.append(Check("cmake configure", configure, missing))
+    checks.append(Check("cmake build", [cmake, "--build", str(build)] if cmake else None, missing))
+    units = cpp_files(root, tu_only=True, include_tests=False)
+    if units:
+        checks.append(
+            Check(
+                "clang-tidy",
+                [tidy, "-p", str(build), "--quiet", "--warnings-as-errors=*", *units] if tidy else None,
+                f"clang-tidy not found ({CPP_INSTALL_HINT})",
+            )
+        )
+    junit = root / FACTORY_DIR / "reports" / "ctest.xml"
+    checks.append(
+        Check(
+            "ctest",
+            [ctest, "--test-dir", str(build), "--output-on-failure", "--output-junit", str(junit)] if ctest else None,
+            missing,
+        )
+    )
+    return checks
+
+
 def gate_checks(root: Path) -> list[Check]:
     """Whole-project checks the Stop gate runs (static + tests)."""
     cfg = load_config(root).get("commands", {})
@@ -389,6 +533,9 @@ def gate_checks(root: Path) -> list[Check]:
         elif stack == "gradle":
             base = _gradle(root)
             checks.append(Check("gradle check", [*base, "-q", "check"] if base else None, "gradle/gradlew not found"))
+        elif stack == "cmake":
+            (root / FACTORY_DIR / "reports").mkdir(parents=True, exist_ok=True)
+            checks += cmake_checks(root)
     return checks
 
 
@@ -412,6 +559,20 @@ def file_checks(root: Path, file: Path) -> list[Check]:
             Check("ruff format", [*ruff, "format", str(file)]),
             Check("ruff check", [*ruff, "check", "--fix", str(file)]),
         ]
+    if suffix in CPP_SUFFIXES:
+        if "cpp_file" in cfg:
+            return [Check("cpp_file", ["bash", "-c", cfg["cpp_file"].replace("{file}", shlex.quote(str(file)))])]
+        fmt = _cpp_tool(root, "clang-format")
+        if not fmt:
+            return [Check("clang-format", None, f"clang-format not found ({CPP_INSTALL_HINT})")]
+        out = [Check("clang-format", [fmt, "-i", str(file)])]
+        db = cmake_build_dir(root) / "compile_commands.json"
+        tidy = _cpp_tool(root, "clang-tidy")
+        if tidy and suffix in CPP_TU_SUFFIXES and db.exists() and str(file.resolve()) in db.read_text():
+            out.append(
+                Check("clang-tidy", [tidy, "-p", str(db.parent), "--quiet", "--warnings-as-errors=*", str(file)])
+            )
+        return out
     if suffix in (".java", ".kt"):
         if "java_file" in cfg:
             return [Check("java_file", ["bash", "-c", cfg["java_file"].replace("{file}", shlex.quote(str(file)))])]
@@ -527,6 +688,10 @@ def is_production_code(root: Path, file: Path) -> bool:
         if "tests" in parts or "test" in parts or name.startswith("test_") or name.endswith("_test.py"):
             return False
         return name != "conftest.py"
+    if file.suffix in CPP_SUFFIXES:
+        if any(_is_cpp_build_dir(part) for part in parts[:-1]):
+            return False
+        return not is_cpp_test(rel)
     if file.suffix in (".java", ".kt", ".scala"):
         return "main" in parts and "src" in parts
     return False
@@ -680,6 +845,8 @@ GENERATED_DIRS = {
     ".tlc-states",
     "states",
     "mutants",
+    "_deps",
+    ".cache",
 }
 
 
@@ -1149,7 +1316,7 @@ def uncommitted_size(root: Path) -> int:
     return total
 
 
-GENERATED_SUFFIXES = (".pyc", ".pyo", ".class")
+GENERATED_SUFFIXES = (".pyc", ".pyo", ".class", ".o", ".obj", ".a", ".so", ".gcda", ".gcno")
 
 
 def is_generated(path: str) -> bool:
@@ -1294,6 +1461,44 @@ def cmd_submit(_: argparse.Namespace) -> int:
     if proc.returncode == 0:
         subprocess.run([sl, "ssl"], cwd=root)
     return proc.returncode
+
+
+# --------------------------------------------------------------------------- C++ tools (pip, no sudo)
+
+CPP_TOOLS_HOME = Path.home() / ".local" / "share" / "software-factory" / "cpp-tools"
+CPP_TOOL_PACKAGES = ("clang-format", "clang-tidy", "gcovr")
+CPP_TOOL_BINARIES = ("clang-format", "clang-tidy", "run-clang-tidy", "gcovr")
+
+
+def cmd_install_cpp_tools(args: argparse.Namespace) -> int:
+    """pip-install clang-format, clang-tidy and gcovr into a private venv; link them into ~/.local/bin."""
+    python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+    if args.force and CPP_TOOLS_HOME.exists():
+        shutil.rmtree(CPP_TOOLS_HOME)
+    if not (CPP_TOOLS_HOME / "bin" / "pip").exists():
+        CPP_TOOLS_HOME.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([python, "-m", "venv", str(CPP_TOOLS_HOME)], check=True)
+    pip = [str(CPP_TOOLS_HOME / "bin" / "pip"), "install", "--upgrade", "--disable-pip-version-check"]
+    if subprocess.run([*pip, *CPP_TOOL_PACKAGES]).returncode != 0:
+        print("pip install failed", file=sys.stderr)
+        return 1
+    bin_dir = Path.home() / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in CPP_TOOL_BINARIES:
+        target = CPP_TOOLS_HOME / "bin" / name
+        if not target.exists():
+            continue
+        link = bin_dir / name
+        if link.is_symlink() or link.exists():
+            if not link.is_symlink():
+                print(f"skipping {link}: an unrelated file is in the way")
+                continue
+            link.unlink()
+        link.symlink_to(target)
+        version = subprocess.run([str(link), "--version"], capture_output=True, text=True).stdout.strip()
+        print(f"{name}: {link} -> {target} ({version.splitlines()[0] if version else '?'})")
+    print("make sure ~/.local/bin is on PATH")
+    return 0
 
 
 # --------------------------------------------------------------------------- user CLI
@@ -1589,6 +1794,9 @@ def main(argv: list[str] | None = None) -> int:
         fn=cmd_stack_check
     )
     sub.add_parser("submit", help="(human) stack-check, then `sl pr submit --stack`").set_defaults(fn=cmd_submit)
+    s = sub.add_parser("install-cpp-tools", help="pip-install clang-format, clang-tidy, gcovr (no sudo)")
+    s.add_argument("--force", action="store_true", help="recreate the tools venv")
+    s.set_defaults(fn=cmd_install_cpp_tools)
     s = sub.add_parser("install-sapling", help="install Sapling (sl) for the current user")
     s.add_argument("--force", action="store_true", help="reinstall the latest release")
     s.set_defaults(fn=cmd_install_sapling)

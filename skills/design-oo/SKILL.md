@@ -19,6 +19,7 @@ Prerequisites: spec, verification, architecture, api and data approved. Run `.fa
    Prefer extending existing project structure and patterns over inventing new ones.
 2. **Architecture rules are mandatory.** At least one `DC-OO-NN` row with dimension `architecture`. Approval is refused without it.
    - Java: an ArchUnit test under `src/test/java` (runs in `mvn verify` / `gradle check`).
+   - C++: one CMake library target per layer, linked only in the allowed direction, plus `layers.json` checked by `tools/check_layers.py` as the `layers` CTest (from `${CLAUDE_PLUGIN_ROOT}/templates/cpp/cmake/`).
    - Python: an import-linter contract in `pyproject.toml` (`[tool.importlinter]`). The gate then runs `lint-imports` automatically.
    Write these rules now. Tests and config are editable during design, and the rules should pass on the existing code or fail only for the reason the design changes things.
 3. **Other conformance checks:**

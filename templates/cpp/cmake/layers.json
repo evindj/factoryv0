@@ -1,0 +1,9 @@
+{
+  "include_dirs": ["include"],
+  "layers": [
+    {"name": "domain", "paths": ["include/yourproj/domain", "src/domain"], "may_include": []},
+    {"name": "app", "paths": ["include/yourproj/app", "src/app"], "may_include": ["domain"]},
+    {"name": "adapters", "paths": ["include/yourproj/adapters", "src/adapters"], "may_include": ["domain", "app"]},
+    {"name": "tests", "paths": ["tests"], "may_include": ["domain", "app", "adapters"]}
+  ]
+}
