@@ -24,7 +24,7 @@ Rules:
 - Editing an approved document or its artifacts invalidates its approval. Re-approving a changed document needs an open revision.
 - You never approve your own work. Ask the user to run `! .factory/factory approve <spec|verification|architecture|api|data|oo>`.
 - If the code can't follow the design, stop and revise the design document (re-approval). Don't silently diverge.
-- Never weaken a check to make it pass (skipping tests, lowering types, `# type: ignore`, `@Disabled`, deleting assertions) without the user's explicit agreement, which is recorded in evidence.md as ACCEPTED-RISK.
+- Never weaken a check to make it pass (skipping tests, lowering types, `# type: ignore`, `@Disabled`, `GTEST_SKIP`, `NOLINT`, sanitizer suppressions, deleting assertions) without the user's explicit agreement, which is recorded in evidence.md as ACCEPTED-RISK.
 - `.factory/factory status` shows where the active feature stands. `.factory/factory gate` runs all static checks, architecture rules and tests.
 - Fixes to an earlier slice go into that commit (`sl goto` + `sl amend`, or `sl absorb`), not a "fixes" commit on top. You never push or submit (`sl pr submit`, `sl push`, `git push`).
 - Use the `factory` skill to drive the whole flow.

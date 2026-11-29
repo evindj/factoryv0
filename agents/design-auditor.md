@@ -14,7 +14,7 @@ For each design doc with `applies: yes`:
    - The observability named in the doc (metrics, health checks, logs) exists.
 2. **API**
    - The implemented operations, paths, status codes, payload fields and errors match the contract artifact exactly. Look for extra endpoints, missing ones, renamed fields and undocumented errors.
-   - Library APIs match the stub or interface.
+   - Library APIs match the stub, interface or C++ header.
 3. **Data**
    - Migrations produce `schema.sql`: tables, columns, types, nullability, PK/FK/UNIQUE/CHECK, indexes.
    - Transaction boundaries and isolation match the doc.

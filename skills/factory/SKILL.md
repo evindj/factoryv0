@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Drive a feature through the verification-first software factory (spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → TDD → evidence), every stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Python, Java or C++ (CMake) project.
+description: Drive a feature through the verification-first software factory (spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → stack plan → TDD as small Sapling commits → evidence), every design stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Python, Java or C++ (CMake) project.
 ---
 
 # Software factory orchestrator
@@ -61,9 +61,9 @@ Start a feature with `.factory/factory new <slug>`. This creates `docs/specs/NNN
 ## Hard rules
 - **Never approve your own work.** Approvals are the human's: hooks block you from running `approve`/`spike` or writing `.factory/approvals.json`. When a document is ready, summarise it in a few lines and ask the user to run the command with the `!` prefix.
 - Editing an approved document invalidates its approval. Ask for re-approval if you had to change it, and say what changed.
-- Production code is blocked until all six documents are approved (spec, verification, architecture, api, data, oo) and, when required, the formal spec is model-checked. Tests, docs and specs are always editable. Writing tests or architecture rules during stages 2–3 is fine.
+- Production code is blocked until all six documents are approved (spec, verification, architecture, api, data, oo), `stack.md` is valid and, when required, the formal spec is model-checked. Tests, docs and specs are always editable. Writing tests or architecture rules during stages 2–3 is fine.
 - **Implementation follows the design.** Packages, types, endpoints, tables, timeouts and retries are built as the approved design says. If the code can't follow it, stop, revise the design document, explain the change, and get re-approval.
-- Never weaken a check to get green (skip/disable tests, loosen types, `# type: ignore`, `@SuppressWarnings`, deleting assertions, editing gate config) unless the user agrees. Record any such case as ACCEPTED-RISK in evidence.md.
+- Never weaken a check to get green (skip/disable tests, loosen types, `# type: ignore`, `@SuppressWarnings`, `GTEST_SKIP`, `NOLINT`, sanitizer suppressions, deleting assertions, editing gate config) unless the user agrees. Record any such case as ACCEPTED-RISK in evidence.md.
 - If you discover at any later stage that the spec, verification design or a design document is wrong, stop and loop back: `revise <doc> --from <stage> "<why>"`, update the document, explain the change, and ask for re-approval, then re-confirmation of the later documents. Don't silently diverge.
 - Spike mode (`! .factory/factory spike`) is the human's escape hatch for exploration. Code written in a spike must go through the full flow before it ships.
 

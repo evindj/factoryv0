@@ -36,7 +36,7 @@ For slice S-n, work through its rows only. Don't start the next slice's behaviou
 - Rows belong to the slice that claims them in `stack.md`. If a row lands elsewhere, move it in `stack.md` so the plan matches the commits.
 - If a row turns out to be infeasible or wrong, loop back: `.factory/factory revise <verification|architecture|api|data|oo> --from tdd "<why>"`, then fix the document and ask for re-approval.
 - If the code can't follow the approved design (a missing type, a wrong boundary, a contract that doesn't fit), stop and loop back with `revise <doc> --from tdd "<why>"`. Revise the design doc and its artifact, explain why, and get re-approval (then re-confirmation of the later docs). Never let the code silently diverge.
-- A skipped test verifies nothing. The gate fails on any skipped test in fresh JUnit-XML reports (pytest, surefire, Gradle) unless the human lists it under `allow_skipped` in `.factory/config.json`.
+- A skipped test verifies nothing. The gate fails on any skipped test in fresh JUnit-XML reports (pytest, surefire, Gradle, ctest's `.factory/reports/ctest.xml`) unless the human lists it under `allow_skipped` in `.factory/config.json`.
 - jqwik gotcha: a `@Property` carrying JUnit annotations (`@DisplayName`, `@Test`) is silently skipped. Use jqwik's `@Label`.
 - C++:
   - Name tests after the row: `TEST(Dedup, V03_DuplicateDuringApplyWindowIsNotReapplied)`, `RC_GTEST_PROP(Dedup, V02_…, ())`.

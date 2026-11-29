@@ -6,12 +6,15 @@ The hooks and the user CLI both use this one module. It is stdlib-only so it run
 Workflow per feature (docs/specs/NNNN-slug/):
   spec.md -> verification.md (spec-only V-rows)
           -> design/architecture.md -> design/api.md -> design/data.md -> design/oo.md (each with DC-rows)
-          -> [formal/] -> TDD -> evidence.md
+          -> [formal/] -> stack.md (slices) -> TDD (one Sapling commit per slice) -> evidence.md
+
+Stacks: python (pyproject.toml), maven/gradle (pom.xml, build.gradle[.kts]) and cmake (CMakeLists.txt).
 
 Approvals are recorded by the *human* (`.factory/factory approve <doc>`), in chain order, as a
 sha256 of the document plus its declared `artifacts:`. Editing an approved document or artifact
-invalidates its approval; re-approving an earlier document invalidates every later one.
-Claude is blocked by hooks from writing approvals itself.
+invalidates its approval; changing an approved document needs an open revision (`revise`), and
+later documents must then be re-confirmed (`approve <doc> --yes`).
+Claude is blocked by hooks from writing approvals, and from submitting or pushing the stack.
 """
 
 from __future__ import annotations
