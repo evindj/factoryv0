@@ -123,10 +123,11 @@ STAGES = [
     "data",
     "oo",
     "formal",
+    "stack",
     "tdd",
     "evidence",
     "done",
-]  # spec, verification, architecture, api, data, oo
+]
 DESIGN_DOCS = tuple(d for d in DOC_CHAIN if d.startswith("design/"))
 ARTIFACT_REQUIRED = ("design/api.md", "design/data.md")
 
@@ -592,6 +593,8 @@ def guard_edit(root: Path, file: Path) -> tuple[int, str]:
         ok, why = formal_passed(state.spec_dir)
         if not ok:
             problems.append(why)
+    if not problems:
+        problems += [f"stack.md: {p}" for p in stack_problems(root, state.spec_dir)]
     if problems:
         return BLOCK, (
             f"[factory] Blocked edit to production code {rel}. The approval gate is not satisfied:\n  - "
@@ -609,8 +612,19 @@ def formal_required(spec_dir: Path) -> bool:
 APPROVE_CMD = re.compile(r"(factory(\.py)?|\.factory/factory)['\"]?\s+(approve|spike|unspike)\b")
 
 
+SUBMIT_CMD = re.compile(
+    r"\bsl\s+(pr\s+(submit|s)\b|push\b|ghstack\b)|\bgit\s+push\b"
+    r"|(factory(\.py)?|\.factory/factory)['\"]?\s+submit\b"
+)
+
+
 def guard_bash(command: str) -> tuple[int, str]:
-    """PreToolUse(Bash): Claude may not approve its own work or toggle spike mode."""
+    """PreToolUse(Bash): Claude may not approve its own work, toggle spike mode, or submit/push the stack."""
+    if SUBMIT_CMD.search(command):
+        return BLOCK, (
+            "[factory] Submitting the stack for review (push / PRs) is the human's call. Run `.factory/factory "
+            "stack-check`, then ask the user to run `! .factory/factory submit`."
+        )
     if APPROVE_CMD.search(command):
         return BLOCK, (
             "[factory] Approvals and spike mode are human decisions. Ask the user to run it "
@@ -705,6 +719,14 @@ def cmd_hook_stop(_: argparse.Namespace) -> int:
         return OK  # nothing changed since the last green gate (e.g. a Q&A turn)
     ok, report = run_gate(root)
     problems = [] if ok else [report]
+    if state.extra.get("stage") == "tdd":
+        max_lines = stack_config(root)[1]
+        pending = uncommitted_size(root)
+        if pending > max_lines:
+            problems.append(
+                f"{pending} uncommitted changed lines (> {max_lines}). Commit the current slice with "
+                "`.factory/factory commit S-n`, or split the work into smaller slices."
+            )
     if state.spec_dir and state.extra.get("stage") == "evidence":
         e_ok, e_report = evidence_check(state.spec_dir)
         if not e_ok:
@@ -877,6 +899,403 @@ def cmd_model_check(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+# --------------------------------------------------------------------------- sapling (stacked commits)
+
+SAPLING_HOME = Path.home() / ".local" / "share" / "sapling"
+SAPLING_LATEST = "https://api.github.com/repos/facebook/sapling/releases/latest"
+_SL_CACHE: dict[str, str | None] = {}
+
+
+def sl_bin() -> str | None:
+    """Path of Sapling's `sl` (PATH first, then the factory install dir); ignores other programs named sl."""
+    if "sl" in _SL_CACHE:
+        return _SL_CACHE["sl"]
+    found = None
+    for cand in (shutil.which("sl"), str(SAPLING_HOME / "sl")):
+        if not cand or not Path(cand).exists():
+            continue
+        try:
+            out = subprocess.run([cand, "--version"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if "sapling" in (out.stdout + out.stderr).lower():
+            found = cand
+            break
+    _SL_CACHE["sl"] = found
+    return found
+
+
+def pick_sapling_asset(release: dict[str, Any], system: str, machine: str) -> dict[str, Any] | None:
+    """The release asset for this platform (Linux tarballs only; macOS uses Homebrew)."""
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine.lower())
+    if system != "Linux" or not arch:
+        return None
+    suffix = f"-linux-{arch}.tar.xz"
+    assets: list[dict[str, Any]] = release.get("assets", [])
+    return next((a for a in assets if a.get("name", "").endswith(suffix)), None)
+
+
+def _sl_config_default(sl: str, key: str, value: str) -> None:
+    current = subprocess.run([sl, "config", key], capture_output=True, text=True)
+    if current.returncode != 0 or not current.stdout.strip():
+        subprocess.run([sl, "config", "--user", key, value], check=False)
+        print(f"sl config --user {key} {value!r}")
+
+
+def configure_sapling(sl: str) -> None:
+    name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True).stdout.strip()
+    email = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip()
+    if name and email:
+        _sl_config_default(sl, "ui.username", f"{name} <{email}>")
+    _sl_config_default(sl, "github.pull_request_domain", "reviewstack.dev")
+
+
+def cmd_install_sapling(args: argparse.Namespace) -> int:
+    """Install Sapling for the current user (no sudo) and set review-friendly defaults."""
+    import platform
+    import tarfile
+    import tempfile
+    import urllib.request
+
+    existing = sl_bin()
+    if existing and not args.force:
+        print(f"sapling already installed: {existing}")
+        configure_sapling(existing)
+        return 0
+    if platform.system() == "Darwin":
+        print("On macOS install Sapling with Homebrew: `brew install sapling`, then re-run this command.")
+        return 1
+    headers = {"User-Agent": "software-factory", "Accept": "application/vnd.github+json"}
+    with urllib.request.urlopen(urllib.request.Request(SAPLING_LATEST, headers=headers), timeout=60) as resp:
+        release = json.load(resp)
+    asset = pick_sapling_asset(release, platform.system(), platform.machine())
+    if not asset:
+        print(f"no Sapling release asset for {platform.system()} {platform.machine()}", file=sys.stderr)
+        return 1
+    print(f"downloading {asset['name']} ...")
+    SAPLING_HOME.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SAPLING_HOME.parent) as tmp:
+        archive = Path(tmp) / asset["name"]
+        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "software-factory"})
+        with urllib.request.urlopen(req, timeout=600) as resp, archive.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+        unpacked = Path(tmp) / "sapling"
+        with tarfile.open(archive, "r:xz") as tar:
+            tar.extractall(unpacked, filter="data")
+        binaries = [p for p in unpacked.rglob("sl") if p.is_file() and os.access(p, os.X_OK)]
+        if not binaries:
+            print("archive contains no `sl` executable", file=sys.stderr)
+            return 1
+        root = binaries[0].parent
+        if SAPLING_HOME.exists():
+            shutil.rmtree(SAPLING_HOME)
+        shutil.move(str(root), SAPLING_HOME)
+    link = Path.home() / ".local" / "bin" / "sl"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(SAPLING_HOME / "sl")
+    _SL_CACHE.clear()
+    sl = sl_bin()
+    if not sl:
+        print(f"installed to {SAPLING_HOME}, but `sl --version` does not run", file=sys.stderr)
+        return 1
+    print(subprocess.run([sl, "--version"], capture_output=True, text=True).stdout.strip())
+    print(f"installed: {SAPLING_HOME}/sl (linked from {link}; make sure ~/.local/bin is on PATH)")
+    configure_sapling(sl)
+    return 0
+
+
+# --------------------------------------------------------------------------- stack plan & slices
+
+S_ROW = re.compile(r"^S-\d+$")
+SLICE_TAG = re.compile(r"^\[(S-\d+)\]")
+DEFAULT_SIZE_EXCLUDES = (
+    "docs/*",
+    f"{FACTORY_DIR}/*",
+    "*.lock",
+    "uv.lock",
+    "poetry.lock",
+    "package-lock.json",
+    "gradle.lockfile",
+    "*/gradle.lockfile",
+)
+
+
+def stack_config(root: Path) -> tuple[int, int, list[str]]:
+    """(target average lines, max lines per commit, size-excluded globs)."""
+    cfg = load_config(root).get("stack", {})
+    excludes = [*DEFAULT_SIZE_EXCLUDES, *cfg.get("exclude", [])]
+    return int(cfg.get("target_lines", 400)), int(cfg.get("max_lines", 800)), excludes
+
+
+def automated_row_ids(spec_dir: Path) -> list[str]:
+    """V-rows plus DC-rows of applicable design docs whose `Automated?` column (6th) is yes."""
+    rows = table_rows(spec_dir / "verification.md", V_ROW)
+    for name in DESIGN_DOCS:
+        doc = spec_dir / name
+        if frontmatter(doc).get("applies", "").lower() == "yes":
+            rows += table_rows(doc, DC_ROW)
+    return _unique([r[0] for r in rows if len(r) > 5 and r[5].lower().startswith("y")])
+
+
+def load_slices(spec_dir: Path) -> list[dict[str, Any]]:
+    keys = ("id", "title", "rows", "design", "depends", "est")
+    slices: list[dict[str, Any]] = []
+    for row in table_rows(spec_dir / "stack.md", S_ROW):
+        d = dict(zip(keys, [*row, *[""] * len(keys)], strict=False))
+        slices.append(
+            {
+                **d,
+                "rows": [x for x in re.split(r"[,\s]+", d["rows"]) if x],
+                "depends": [x for x in re.split(r"[,\s]+", d["depends"]) if x and x not in ("-", "—")],
+            }
+        )
+    return slices
+
+
+def stack_problems(root: Path, spec_dir: Path) -> list[str]:
+    """Mechanical validation of stack.md: every automated row in exactly one slice, sane order and sizes."""
+    slices = load_slices(spec_dir)
+    if not slices:
+        return ["stack.md has no slices (S-n rows)"]
+    target, max_lines, _ = stack_config(root)
+    problems = []
+    known = set(verification_ids(spec_dir) + design_conformance_ids(spec_dir))
+    owner: dict[str, list[str]] = {}
+    seen: list[str] = []
+    estimates = []
+    for sl in slices:
+        if sl["id"] in seen:
+            problems.append(f"stack.md lists {sl['id']} twice")
+        if not sl["title"]:
+            problems.append(f"{sl['id']} has no title")
+        for dep in sl["depends"]:
+            if dep not in seen:
+                problems.append(f"{sl['id']} depends on {dep}, which is not an earlier slice")
+        for row in sl["rows"]:
+            if row not in known:
+                problems.append(f"{sl['id']} claims unknown row {row}")
+            owner.setdefault(row, []).append(sl["id"])
+        digits = re.sub(r"[^\d]", "", sl["est"])
+        if digits:
+            est = int(digits)
+            estimates.append(est)
+            if est > max_lines:
+                problems.append(f"{sl['id']} is estimated at {est} lines (max {max_lines} per commit); split it")
+        else:
+            problems.append(f"{sl['id']} has no line estimate")
+        seen.append(sl["id"])
+    for row in automated_row_ids(spec_dir):
+        if row not in owner:
+            problems.append(f"row {row} is not assigned to any slice")
+    problems += [f"row {r} is assigned to several slices ({', '.join(o)})" for r, o in owner.items() if len(o) > 1]
+    if estimates and sum(estimates) / len(estimates) > target:
+        avg = sum(estimates) / len(estimates)
+        problems.append(f"average slice estimate is {avg:.0f} lines (target {target}); split the larger slices")
+    return problems
+
+
+def diff_size(diff_text: str, excludes: list[str]) -> tuple[int, dict[str, int]]:
+    """Changed lines (+/-) in a unified diff, skipping excluded paths. Returns (total, per file)."""
+    import fnmatch
+
+    per_file: dict[str, int] = {}
+    current: str | None = None
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+            path = m.group(2) if m else line.split()[-1]
+            skip = any(fnmatch.fnmatch(path, pat) for pat in excludes) or bool(set(Path(path).parts) & GENERATED_DIRS)
+            current = None if skip else path
+            if current:
+                per_file.setdefault(current, 0)
+        elif current and not line.startswith(("+++", "---")) and line[:1] in ("+", "-"):
+            per_file[current] += 1
+    return sum(per_file.values()), per_file
+
+
+def _sl(root: Path, *args: str, check: bool = True) -> str:
+    sl = sl_bin()
+    if not sl:
+        sys.exit("Sapling (sl) not found; run `.factory/factory install-sapling`")
+    proc = subprocess.run([sl, *args], cwd=root, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        sys.exit(f"sl {' '.join(args)} failed:\n{proc.stdout}{proc.stderr}")
+    return proc.stdout
+
+
+def uncommitted_size(root: Path) -> int:
+    """Changed lines in the working copy, including untracked files (read-only; for the Stop hook)."""
+    _, _, excludes = stack_config(root)
+    if sl_bin():
+        diff = _sl(root, "diff", check=False)
+        untracked = _sl(root, "status", "--unknown", "--no-status", check=False).splitlines()
+    else:
+        diff = subprocess.run(["git", "diff", "HEAD"], cwd=root, capture_output=True, text=True).stdout
+        untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard"], cwd=root, capture_output=True, text=True
+        ).stdout.splitlines()
+    total, _ = diff_size(diff, excludes)
+    for name in untracked:
+        f = root / name
+        fake = f"diff --git a/{name} b/{name}\n"
+        if f.is_file():
+            try:
+                fake += "".join("+\n" for _ in f.read_text().splitlines())
+            except UnicodeDecodeError:
+                continue
+        total += diff_size(fake, excludes)[0]
+    return total
+
+
+GENERATED_SUFFIXES = (".pyc", ".pyo", ".class")
+
+
+def is_generated(path: str) -> bool:
+    """Build/tool output that never belongs in a slice, even if the project's .gitignore misses it."""
+    parts = set(Path(path).parts)
+    return bool(parts & (GENERATED_DIRS | {".venv", "venv", "node_modules"})) or path.endswith(GENERATED_SUFFIXES)
+
+
+def _dirty(root: Path) -> list[str]:
+    """Working-copy changes that belong in a slice (ignores factory state and generated files)."""
+    status = _sl(root, "status").splitlines()
+    return [ln for ln in status if not ln[2:].startswith(f"{FACTORY_DIR}/state") and not is_generated(ln[2:])]
+
+
+def _add_new_files(root: Path) -> None:
+    """`sl add` untracked source files (not generated output) and record deletions, like a filtered addremove."""
+    unknown = _sl(root, "status", "--unknown", "--no-status").splitlines()
+    new = [f for f in unknown if f and not is_generated(f)]
+    if new:
+        _sl(root, "add", *new)
+    missing = [f for f in _sl(root, "status", "--deleted", "--no-status").splitlines() if f]
+    if missing:
+        _sl(root, "remove", "--mark", *missing)
+
+
+def cmd_commit(args: argparse.Namespace) -> int:
+    """Commit the working copy as one slice of the stack: size budget + green gate first."""
+    root = _require_root()
+    state = State.load(root)
+    if not state.spec_dir:
+        sys.exit("no active spec")
+    slices = {s["id"]: s for s in load_slices(state.spec_dir)}
+    slice_ = slices.get(args.slice)
+    if not slice_:
+        sys.exit(f"{args.slice} is not a slice in {state.active}/stack.md ({', '.join(slices) or 'none'})")
+    _add_new_files(root)
+    if not _dirty(root):
+        sys.exit("nothing to commit")
+    target, max_lines, excludes = stack_config(root)
+    size, per_file = diff_size(_sl(root, "diff"), excludes)
+    if size > max_lines:
+        biggest = ", ".join(f"{f} ({n})" for f, n in sorted(per_file.items(), key=lambda x: -x[1])[:5])
+        sys.exit(f"{args.slice}: {size} changed lines exceeds the {max_lines}-line limit; split it. Largest: {biggest}")
+    ok, report = run_gate(root)
+    if not ok:
+        print(report)
+        sys.exit(f"{args.slice}: the gate must pass before the slice is committed")
+    msg = f"[{args.slice}] {slice_['title']}\n\nFeature: {state.active}\nRows: {', '.join(slice_['rows']) or '-'}\n"
+    if args.message:
+        msg += f"\n{args.message}\n"
+    _sl(root, "commit", "-m", msg)
+    note = "" if size <= target else f" (above the {target}-line average target)"
+    print(f"committed {args.slice}: {size} changed lines{note}")
+    return 0
+
+
+def stack_commits(root: Path) -> list[tuple[str, str]]:
+    """(node, first line) of the stack below and including `.`: draft commits from the first [S-n] commit up."""
+    out = _sl(root, "log", "-r", "draft() & ::.", "-T", "{node}\t{desc|firstline}\n")
+    commits = [(n, d) for n, _, d in (line.partition("\t") for line in out.splitlines()) if n]
+    first = next((i for i, (_, d) in enumerate(commits) if SLICE_TAG.match(d)), None)
+    return [] if first is None else commits[first:]
+
+
+def run_stack_check(root: Path, require_all: bool) -> tuple[bool, str]:
+    state = State.load(root)
+    if not state.spec_dir:
+        return False, "no active spec"
+    if _dirty(root):
+        return False, "working copy has uncommitted changes; commit them as a slice (`factory commit S-n`) first"
+    target, max_lines, excludes = stack_config(root)
+    known = [s["id"] for s in load_slices(state.spec_dir)]
+    commits = stack_commits(root)
+    if not commits:
+        return False, "no [S-n] commits in the current stack"
+    top = _sl(root, "log", "-r", ".", "-T", "{node}").strip()
+    lines: list[str] = []
+    problems: list[str] = []
+    sizes: list[int] = []
+    seen: list[str] = []
+    try:
+        for node, desc in commits:
+            m = SLICE_TAG.match(desc)
+            sid = m.group(1) if m else "?"
+            issues = []
+            if not m:
+                issues.append("no [S-n] tag")
+            elif sid not in known:
+                issues.append(f"{sid} is not in stack.md")
+            elif sid in seen:
+                issues.append(f"{sid} appears in more than one commit (fold them)")
+            seen.append(sid)
+            size, _ = diff_size(_sl(root, "diff", "-c", node), excludes)
+            sizes.append(size)
+            if size > max_lines:
+                issues.append(f"{size} lines > {max_lines}")
+            _sl(root, "goto", "-q", node)
+            ok, report = run_gate(root)
+            if not ok:
+                issues.append("gate fails:\n" + _tail(report, 30))
+            lines.append(f"{'✓' if not issues else '✗'} {node[:12]} {sid:6} {size:5} lines  {desc}")
+            problems += [f"{node[:12]} {desc}: {i}" for i in issues]
+    finally:
+        _sl(root, "goto", "-q", top, check=False)
+    avg = sum(sizes) / len(sizes)
+    if avg > target:
+        problems.append(f"average commit size {avg:.0f} lines > target {target}; split the larger slices")
+    if require_all:
+        problems += [f"{s} from stack.md has no commit" for s in known if s not in seen]
+    report = "\n".join(lines) + f"\naverage {avg:.0f} lines over {len(sizes)} commits"
+    if problems:
+        report += "\n" + "\n".join(f"✗ {p}" for p in problems)
+    ok = not problems
+    stamp = _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds")
+    (root / FACTORY_DIR / "stack-check.json").write_text(json.dumps({"top": top, "ok": ok, "at": stamp}) + "\n")
+    return ok, report
+
+
+def cmd_stack_check(_: argparse.Namespace) -> int:
+    root = _require_root()
+    state = State.load(root)
+    ok, report = run_stack_check(root, require_all=state.extra.get("stage") in ("evidence", "done"))
+    print(report)
+    print("stack-check: PASS" if ok else "stack-check: FAIL")
+    return 0 if ok else 1
+
+
+def cmd_submit(_: argparse.Namespace) -> int:
+    """(human) Submit the stack as one PR per commit, after a passing stack-check of this exact top."""
+    root = _require_root()
+    top = _sl(root, "log", "-r", ".", "-T", "{node}").strip()
+    rec_path = root / FACTORY_DIR / "stack-check.json"
+    rec = json.loads(rec_path.read_text()) if rec_path.exists() else {}
+    if not (rec.get("ok") and rec.get("top") == top):
+        ok, report = run_stack_check(root, require_all=True)
+        print(report)
+        if not ok:
+            sys.exit("stack-check failed; not submitting")
+    sl = sl_bin()
+    assert sl
+    proc = subprocess.run([sl, "pr", "submit", "--stack"], cwd=root)
+    if proc.returncode == 0:
+        subprocess.run([sl, "ssl"], cwd=root)
+    return proc.returncode
+
+
 # --------------------------------------------------------------------------- user CLI
 
 
@@ -902,7 +1321,14 @@ def cmd_init(args: argparse.Namespace) -> int:
     existing = claude_md.read_text() if claude_md.exists() else ""
     if marker not in existing:
         claude_md.write_text((existing + "\n\n" if existing else "") + snippet)
+    ignore = fdir / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text(
+            "# local factory state; approvals.json is committed\nstate.json\nreports/\nstack-check.json\n"
+        )
     print(f"factory initialised in {root} (stacks: {', '.join(detect_stacks(root)) or 'none detected'})")
+    sl = sl_bin()
+    print(f"sapling: {sl}" if sl else "sapling: not found; run `.factory/factory install-sapling` (needed for stacks)")
     return 0
 
 
@@ -922,7 +1348,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     d = specs / f"{(max(nums) + 1) if nums else 1:04d}-{slug}"
     d.mkdir()
     (d / "design").mkdir()
-    for name in ("spec.md", "verification.md", "evidence.md", REVISIONS, *DESIGN_DOCS):
+    for name in ("spec.md", "verification.md", "evidence.md", "stack.md", REVISIONS, *DESIGN_DOCS):
         (d / name).write_text((TEMPLATES / name).read_text().replace("{{feature}}", args.slug))
     state = State.load(root)
     state.active = str(d.relative_to(root))
@@ -1060,6 +1486,10 @@ def cmd_status(_: argparse.Namespace) -> int:
             print(f"  {label:30} {is_approved(root, doc)[1]}")
             for problem in doc_problems(state.spec_dir, name):
                 print(f"  {'':30} ! {problem}")
+        stack_issues = stack_problems(root, state.spec_dir)
+        print(f"  {'stack.md':30} {'valid' if not stack_issues else 'not valid'}")
+        for problem in stack_issues:
+            print(f"  {'':30} ! {problem}")
         for r in open_revisions(state.spec_dir):
             print(f"  {'revision ' + r['id']:30} OPEN on {r['doc']} (from {r['from']}): {r['reason']}")
         if formal_required(state.spec_dir):
@@ -1151,6 +1581,17 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--config")
     s.add_argument("--expect-violation", metavar="PROPERTY", help="pass only if TLC reports PROPERTY violated")
     s.set_defaults(fn=cmd_model_check)
+    s = sub.add_parser("commit", help="commit the working copy as slice S-n (size budget + green gate)")
+    s.add_argument("slice")
+    s.add_argument("-m", "--message", help="extra commit-message body")
+    s.set_defaults(fn=cmd_commit)
+    sub.add_parser("stack-check", help="every commit in the stack: tagged, within size, green").set_defaults(
+        fn=cmd_stack_check
+    )
+    sub.add_parser("submit", help="(human) stack-check, then `sl pr submit --stack`").set_defaults(fn=cmd_submit)
+    s = sub.add_parser("install-sapling", help="install Sapling (sl) for the current user")
+    s.add_argument("--force", action="store_true", help="reinstall the latest release")
+    s.set_defaults(fn=cmd_install_sapling)
     s = sub.add_parser("detect")
     s.add_argument("dir", nargs="?", default=".")
     s.set_defaults(fn=cmd_detect)

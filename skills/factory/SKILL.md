@@ -11,6 +11,7 @@ You build software the user can trust. Confidence comes from deciding **how a ch
 If the project has no `.factory/` directory, ask the user whether to enable the factory, then run:
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/factory.py" init`
 This creates `.factory/` (state + the `.factory/factory` CLI shim), `docs/specs/`, and a CLAUDE.md section.
+Install Sapling if `init` reports it missing: `.factory/factory install-sapling` (user-local; it works inside the existing git checkout).
 If the static tooling is missing, offer the baselines in `${CLAUDE_PLUGIN_ROOT}/templates/python/` or `templates/java/`.
 
 Always check where things stand first: `.factory/factory status`.
@@ -27,8 +28,9 @@ Each stage ends at a gate. Do not start the next stage until the gate passes. An
 | 3c | data | `design-data` | `design/data.md` + schema artifact | `! .factory/factory approve data` |
 | 3d | oo | `design-oo` | `design/oo.md` + architecture rules | `! .factory/factory approve oo` |
 | 3e | formal (if `formal: required`) | `formal-spec` | `formal/*.tla`, model-check log | `model-check` PASS |
-| 4 | tdd | `tdd` | tests, code, `tdd-log.md` | every V- and DC-row has a red run, then green; `.factory/factory gate` passes |
-| 5 | evidence | `evidence` | `evidence.md` | `.factory/factory evidence` passes and the Stop hook is green |
+| 3f | stack | `stack` | `stack.md`: slices, each owning rows, about 400 lines average | validated mechanically (`status` shows it valid), no approval |
+| 4 | tdd | `tdd` | one Sapling commit per slice (`factory commit S-n`), `tdd-log.md` | every V- and DC-row red then green; `.factory/factory stack-check` passes (every commit green on its own) |
+| 5 | evidence | `evidence` | `evidence.md` | `.factory/factory evidence` and `stack-check` pass; the human runs `! .factory/factory submit` (one PR per slice) |
 
 **Two layers of checks.**
 - **V-rows** (verification.md) prove the *spec*. They are written before any design and must not depend on it.

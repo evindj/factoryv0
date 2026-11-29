@@ -86,10 +86,26 @@ def fill_design(spec_dir: Path, formal: str = "not-needed") -> None:
     set_frontmatter(d / "oo.md", applies="yes")
 
 
+def fill_stack(root: Path, slices: list[tuple[str, list[str], int]] | None = None) -> Path:
+    """Write stack.md; by default one slice owning every automated row (stack.md is not approval-hashed)."""
+    spec_dir = root / factory.State.load(root).active  # type: ignore[operator]
+    if slices is None:
+        slices = [("Whole feature", factory.automated_row_ids(spec_dir), 100)]
+    rows = "".join(
+        f"| S-{i} | {title} | {', '.join(ids)} | - | {'S-' + str(i - 1) if i > 1 else '-'} | {est} |\n"
+        for i, (title, ids, est) in enumerate(slices, 1)
+    )
+    stack = spec_dir / "stack.md"
+    head = stack.read_text().split("| S-1 ")[0]
+    stack.write_text(head + rows)
+    return stack
+
+
 def approve(root: Path, *docs: str) -> None:
     for doc in docs:
         r = run_cli(root, "approve", *doc.split())
         assert r.returncode == 0, r.stderr
+    fill_stack(root)
 
 
 CHAIN = ("spec", "verification", "architecture", "api", "data", "oo")
@@ -753,3 +769,186 @@ def test_stale_reports_are_ignored(tmp_path: Path) -> None:
     os.utime(report, (1, 1))
     assert factory.skipped_tests(tmp_path, since=100) == []
     assert factory.skipped_tests(tmp_path, since=0) == ["A::b"]
+
+
+# ----------------------------------------------------------------------------- stack plan / sapling slices
+
+
+def test_stack_plan_must_assign_every_automated_row(py_project: Path) -> None:
+    spec_dir = approve_all(py_project)
+    assert factory.automated_row_ids(spec_dir) == ["V-01", "DC-ARCH-01", "DC-OO-01"]
+    assert factory.stack_problems(py_project, spec_dir) == []
+    fill_stack(py_project, [("skeleton", ["V-01"], 100), ("rules", ["DC-OO-01", "V-01", "V-99"], 100)])
+    problems = "\n".join(factory.stack_problems(py_project, spec_dir))
+    assert "row DC-ARCH-01 is not assigned" in problems
+    assert "row V-01 is assigned to several slices (S-1, S-2)" in problems
+    assert "S-2 claims unknown row V-99" in problems
+    r = hook("pre", py_project, edit(py_project, "src/sample/dedup.py"))
+    assert r.returncode == 2
+    assert "stack.md: row DC-ARCH-01 is not assigned" in r.stderr
+
+
+def test_stack_plan_excludes_manual_rows_and_checks_order_and_size(py_project: Path) -> None:
+    spec_dir = approve_all(py_project)
+    ver = spec_dir / "verification.md"
+    ver.write_text(
+        ver.read_text().replace(
+            "| V-01 | AC-1 | functional |", "| V-02 | AC-1 | manual | x | y | no | z |\n| V-01 | AC-1 | functional |"
+        )
+    )
+    assert "V-02" not in factory.automated_row_ids(spec_dir)
+    stack = fill_stack(py_project, [("a", ["V-01", "DC-ARCH-01"], 900), ("b", ["DC-OO-01"], 100)])
+    stack.write_text(stack.read_text().replace("| - | 900 |", "| S-2 | 900 |"))
+    problems = "\n".join(factory.stack_problems(py_project, spec_dir))
+    assert "S-1 depends on S-2, which is not an earlier slice" in problems
+    assert "S-1 is estimated at 900 lines (max 800" in problems
+    assert "average slice estimate is 500 lines (target 400)" in problems
+    assert "V-02" not in problems
+
+
+def test_diff_size_counts_changed_lines_and_skips_excluded_paths() -> None:
+    diff = (
+        "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1,2 +1,2 @@\n-x = 1\n+x = 2\n y = 3\n"
+        "diff --git a/docs/specs/0001-x/spec.md b/docs/specs/0001-x/spec.md\n+++ b/docs/specs/0001-x/spec.md\n+doc\n"
+        "diff --git a/uv.lock b/uv.lock\n+lock\n+lock\n"
+        "diff --git a/target/gen.py b/target/gen.py\n+gen\n"
+        "diff --git a/tests/test_a.py b/tests/test_a.py\nnew file mode 100644\n"
+        "--- /dev/null\n+++ b/tests/test_a.py\n+a\n+b\n"
+    )
+    total, per_file = factory.diff_size(diff, list(factory.DEFAULT_SIZE_EXCLUDES))
+    assert per_file == {"src/a.py": 2, "tests/test_a.py": 2}
+    assert total == 4
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sl pr submit --stack",
+        "sl pr s",
+        "sl push --to remote/x",
+        "git push origin main",
+        ".factory/factory submit",
+        "sl ghstack",
+    ],
+)
+def test_claude_cannot_submit_the_stack(py_project: Path, command: str) -> None:
+    r = hook("pre", py_project, {"tool_name": "Bash", "tool_input": {"command": command}})
+    assert r.returncode == 2
+    assert "human's call" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sl commit -m x",
+        "sl amend",
+        "sl absorb -a",
+        "sl restack",
+        "sl goto top",
+        ".factory/factory commit S-1",
+        ".factory/factory stack-check",
+    ],
+)
+def test_stack_editing_commands_allowed(py_project: Path, command: str) -> None:
+    assert hook("pre", py_project, {"tool_name": "Bash", "tool_input": {"command": command}}).returncode == 0
+
+
+def test_pick_sapling_asset() -> None:
+    release = {"assets": [{"name": f"sapling-1-linux-{a}.tar.xz"} for a in ("x64", "arm64")] + [{"name": "w.zip"}]}
+    assert factory.pick_sapling_asset(release, "Linux", "x86_64") == {"name": "sapling-1-linux-x64.tar.xz"}
+    assert factory.pick_sapling_asset(release, "Linux", "aarch64") == {"name": "sapling-1-linux-arm64.tar.xz"}
+    assert factory.pick_sapling_asset(release, "Darwin", "arm64") is None
+    assert factory.pick_sapling_asset(release, "Linux", "riscv64") is None
+
+
+def test_init_ignores_local_factory_state(py_project: Path) -> None:
+    ignored = (py_project / ".factory/.gitignore").read_text()
+    for entry in ("state.json", "reports/", "stack-check.json"):
+        assert entry in ignored
+
+
+needs_sl = pytest.mark.skipif(factory.sl_bin() is None, reason="Sapling (sl) not installed")
+
+
+def sl(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([factory.sl_bin() or "sl", *args], cwd=root, capture_output=True, text=True, env=env())
+
+
+def add_module(root: Path, name: str, lines: int = 3, broken: bool = False) -> None:
+    body = "".join(f"V{i} = {i}\n" for i in range(lines))
+    (root / f"src/sample/{name}.py").write_text(f'"""{name}."""\n\n{body}')
+    expected = -1 if broken else 0
+    (root / f"tests/test_{name}.py").write_text(
+        f"from sample import {name}\n\n\ndef test_{name}() -> None:\n    assert {name}.V0 == {expected}\n"
+    )
+
+
+def stack_project(py_project: Path) -> Path:
+    spec_dir = approve_all(py_project)
+    fill_stack(py_project, [("skeleton", ["V-01", "DC-ARCH-01"], 100), ("rules", ["DC-OO-01"], 100)])
+    run_cli(py_project, "stage", "tdd")
+    return spec_dir
+
+
+@needs_sl
+def test_commit_slices_and_stack_check(py_project: Path) -> None:
+    stack_project(py_project)
+    add_module(py_project, "alpha")
+    r = run_cli(py_project, "commit", "S-1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "committed S-1" in r.stdout
+    add_module(py_project, "beta")
+    assert run_cli(py_project, "commit", "S-2").returncode == 0
+    log = sl(py_project, "log", "-r", "draft() & ::.", "-T", "{desc|firstline}\n").stdout
+    assert "[S-1] skeleton" in log
+    assert "[S-2] rules" in log
+    top = sl(py_project, "log", "-r", ".", "-T", "{node}").stdout
+    r = run_cli(py_project, "stack-check")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "stack-check: PASS" in r.stdout
+    assert sl(py_project, "log", "-r", ".", "-T", "{node}").stdout == top  # back at the top
+    committed = sl(py_project, "log", "-r", "draft()", "-T", "{files}\n").stdout
+    assert ".pyc" not in committed  # generated files from earlier gate runs never land in a slice
+    assert run_cli(py_project, "commit", "S-9").returncode != 0  # unknown slice
+
+
+@needs_sl
+def test_stack_check_tests_every_commit_on_its_own(py_project: Path) -> None:
+    stack_project(py_project)
+    add_module(py_project, "alpha", broken=True)
+    assert run_cli(py_project, "commit", "S-1").returncode != 0  # factory commit refuses a red slice
+    sl(py_project, "add", "src/sample/alpha.py", "tests/test_alpha.py")
+    assert sl(py_project, "commit", "-m", "[S-1] skeleton").returncode == 0  # raw commit bypasses it
+    (py_project / "tests/test_alpha.py").write_text(
+        (py_project / "tests/test_alpha.py").read_text().replace("== -1", "== 0")
+    )
+    add_module(py_project, "beta")
+    assert run_cli(py_project, "commit", "S-2").returncode == 0  # top of the stack is green
+    r = run_cli(py_project, "stack-check")
+    assert r.returncode == 1
+    assert "[S-1] skeleton: gate fails" in r.stdout
+    assert "[S-2] rules: gate fails" not in r.stdout
+
+
+@needs_sl
+def test_oversized_slice_is_refused(py_project: Path) -> None:
+    stack_project(py_project)
+    add_module(py_project, "huge", lines=900)
+    r = run_cli(py_project, "commit", "S-1")
+    assert r.returncode != 0
+    assert "exceeds the 800-line limit" in r.stderr
+    sl(py_project, "add", "src/sample/huge.py", "tests/test_huge.py")
+    sl(py_project, "commit", "-m", "[S-1] skeleton")
+    r = run_cli(py_project, "stack-check")
+    assert r.returncode == 1
+    assert "lines > 800" in r.stdout
+    assert "average commit size" in r.stdout
+
+
+@needs_sl
+def test_stop_hook_asks_to_commit_a_big_slice(py_project: Path) -> None:
+    stack_project(py_project)
+    add_module(py_project, "huge", lines=900)
+    r = hook("stop", py_project, {})
+    assert r.returncode == 2
+    assert "uncommitted changed lines" in r.stderr

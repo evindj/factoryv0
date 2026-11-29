@@ -4,7 +4,7 @@ A Claude Code plugin for writing Java and Python software with high confidence.
 Each feature goes through gated stages, and hooks enforce the gates, so they don't depend on the model remembering to follow them.
 
 ```
-spec ─▶ verification ─▶ architecture+resiliency ─▶ API ─▶ data ─▶ OO ─▶ [formal] ─▶ TDD ─▶ evidence
+spec ─▶ verification ─▶ architecture+resiliency ─▶ API ─▶ data ─▶ OO ─▶ [formal] ─▶ stack ─▶ TDD ─▶ evidence
 (what)  (how we'll KNOW   (components, failure     (contract (schema  (types,  (TLA+)   (red→   (proof per
          it's right)       modes, timeouts, retries) artifact) artifact) layers)           green)   V/DC row)
    every arrow before TDD is a human approval; any later stage can loop back to any earlier document
@@ -26,6 +26,8 @@ There are **two layers of checks**:
 - **DC-rows** prove the code follows the design.
 
 **The gates form a loop, not a one-way chain.** When a later stage shows that an approved document is wrong, Claude runs `.factory/factory revise <doc> --from <stage> "<why>"`. This records the reason in `revisions.md` and blocks code. Claude then fixes the document, and you re-approve it. Every later document must then be re-confirmed: `approve <doc>` shows what changed upstream and why, and you confirm with `--yes`. Re-approving a changed document without an open revision is refused. After oo, a `design-reviewer` subagent checks that all six documents agree before code starts.
+
+**Coding happens as a stack of small commits.** Before any production code, `stack.md` splits the work into *slices*. Each slice owns some V-/DC-rows and is green on its own, and slices average about 400 changed lines (800 max per commit). The plan is validated mechanically, not approved. During TDD each slice becomes one [Sapling](https://sapling-scm.com) commit (`factory commit S-n`). `factory stack-check` checks out every commit on its own and requires its slice tag, its size budget and a green gate. You submit the stack with `! .factory/factory submit` (`sl pr submit --stack`), which creates one PR per slice to review on ReviewStack. Sapling runs inside the existing git checkout, so `git` keeps working.
 
 Evidence must cover both. A phase that doesn't apply says `applies: no` with a `reason:`, and the human still approves it. A `design-auditor` subagent checks the implementation against the approved design before the evidence stage.
 
@@ -75,6 +77,10 @@ The same goes for `verification`, `architecture`, `api`, `data` and `oo`, in tha
 | `gate` | anyone | format check + lint + types + tests |
 | `record-red V-NN "<cmd>"` | Claude | run a check that must fail and log it to `tdd-log.md` |
 | `model-check <Spec.tla> [--config X.cfg] [--expect-violation P]` | Claude | run TLC, write `<Spec>[.<Cfg>].model-check.log`; `--expect-violation` is for vacuity probes and seeded bugs |
+| `install-sapling [--force]` | anyone | install Sapling (`sl`) under `~/.local` (no sudo); set `ui.username` from git and ReviewStack as the PR domain |
+| `commit S-n [-m …]` | Claude | commit the working copy as slice S-n: new non-generated files added, size ≤ max, gate green, message `[S-n] <title>` |
+| `stack-check` | anyone | each commit in the stack: known `[S-n]` tag, ≤ max lines, gate green when checked out alone; average ≤ target; in evidence, every slice committed |
+| `submit` | **human** | stack-check for this exact top, then `sl pr submit --stack` (one PR per slice) |
 | `evidence` | anyone | check `evidence.md` covers every `V-NN` row and every `DC-*` row of the design docs that apply |
 
 ## What the hooks enforce
@@ -83,13 +89,14 @@ All hooks do nothing in projects without `.factory/`.
 | Hook | Enforces |
 |---|---|
 | PreToolUse Edit/Write | production code (`src/**/*.py` outside tests, `src/main/**`) is blocked until all six documents (spec, verification, architecture, api, data, oo) are approved and unchanged, including design artifacts, no revision is open, `formal:` is decided in architecture.md, and required formal specs pass model checking on their current content |
-| PreToolUse Bash/Write | Claude cannot run `approve`/`spike` or write `.factory/approvals.json` |
+| PreToolUse Bash/Write | Claude cannot run `approve`/`spike`/`submit`, `sl pr submit`, `sl push` or `git push`, or write `.factory/approvals.json` |
 | PostToolUse Edit/Write | format + lint the touched file (ruff, or Spotless via mvnw/gradlew); lint failures go back to Claude |
-| Stop | full gate (also fails on any **skipped** test in fresh JUnit-XML reports, unless allowed) : ruff format/check, mypy, pytest, `lint-imports` (when import-linter is configured), or `mvn verify` / `gradle check` (ArchUnit runs here); must pass before Claude can say it's done; during the evidence stage `evidence.md` must also be complete. Skipped when nothing changed since the last green run; gives up loudly after 3 attempts |
+| Stop | full gate (also fails on any **skipped** test in fresh JUnit-XML reports, unless allowed) : ruff format/check, mypy, pytest, `lint-imports` (when import-linter is configured), or `mvn verify` / `gradle check` (ArchUnit runs here); must pass before Claude can say it's done; in the tdd stage it also blocks when more than the per-commit maximum is left uncommitted; during the evidence stage `evidence.md` must also be complete. Skipped when nothing changed since the last green run; gives up loudly after 3 attempts |
 
-Override commands per project in `.factory/config.json`:
+Override commands and stack sizes per project in `.factory/config.json`:
 ```json
-{ "commands": { "gate": ["uv run pytest -q", "uv run mypy"], "python_file": "uv run ruff check {file}" } }
+{ "commands": { "gate": ["uv run pytest -q", "uv run mypy"], "python_file": "uv run ruff check {file}" },
+  "stack": { "target_lines": 400, "max_lines": 800, "exclude": ["src/generated/*"] } }
 ```
 
 ## Toolchain baselines
@@ -101,7 +108,7 @@ Override commands per project in `.factory/config.json`:
 ## Layout
 ```
 .claude-plugin/plugin.json   hooks/hooks.json   scripts/factory.py (stdlib only)
-skills/   factory · spec · verify-design · design-architecture · design-api · design-data · design-oo · formal-spec · tdd · evidence
+skills/   factory · spec · verify-design · design-architecture · design-api · design-data · design-oo · formal-spec · stack · tdd · evidence
 agents/   verification-designer · architecture-designer · api-designer · data-designer · oo-designer · design-reviewer · spec-modeler · test-auditor · design-auditor
 templates/  (design/ holds the four design templates + openapi.yaml / schema.sql starters)  fixtures/  tests/
 ```

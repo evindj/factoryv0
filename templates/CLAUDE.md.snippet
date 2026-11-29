@@ -14,15 +14,17 @@ This project uses the `software-factory` plugin. Feature work always goes throug
    A phase that doesn't apply says `applies: no` with a `reason:` and is still approved.
    After oo, the `design-reviewer` subagent checks that the six documents agree (convergence).
 4. **Formal spec** (when architecture.md says `formal: required`): TLA+/Alloy in `formal/`, model-checked by `.factory/factory model-check`.
-5. **TDD**: each V-row and DC-row becomes an executable check that is seen failing (`.factory/factory record-red <ID> "<cmd>"`), then passing. Code follows the approved design.
-6. **Evidence**: `evidence.md` maps every V-row and DC-row to proof. `.factory/factory evidence` must pass.
+5. **Stack plan**: `stack.md` splits the work into slices. Each slice owns some rows, is green on its own, and is about 400 changed lines on average (800 max). It is validated, not approved.
+6. **TDD, slice by slice**: each V-row and DC-row becomes an executable check that is seen failing (`.factory/factory record-red <ID> "<cmd>"`), then passing. Code follows the approved design. Each slice is committed with `.factory/factory commit S-n`, one Sapling commit per slice. `.factory/factory stack-check` verifies every commit on its own.
+7. **Evidence**: `evidence.md` maps every V-row and DC-row to proof. `.factory/factory evidence` must pass. The human submits the stack: `! .factory/factory submit`, one PR per slice, reviewed on ReviewStack.
 
 Rules:
-- Production code is blocked until all six documents are approved (spec, verification, architecture, api, data, oo). Tests, docs and specs are always editable.
+- Production code is blocked until all six documents are approved (spec, verification, architecture, api, data, oo) and `stack.md` is valid. Tests, docs and specs are always editable.
 - **Approval loop:** when a later stage finds a flaw in an approved document, loop back. Run `.factory/factory revise <doc> --from <stage> "<why>"` (recorded in `revisions.md`; it blocks code). Then fix the doc, and ask the human to re-approve it and re-confirm the later docs (`approve <doc> --yes`). Never work around a flawed earlier decision.
 - Editing an approved document or its artifacts invalidates its approval. Re-approving a changed document needs an open revision.
 - You never approve your own work. Ask the user to run `! .factory/factory approve <spec|verification|architecture|api|data|oo>`.
 - If the code can't follow the design, stop and revise the design document (re-approval). Don't silently diverge.
 - Never weaken a check to make it pass (skipping tests, lowering types, `# type: ignore`, `@Disabled`, deleting assertions) without the user's explicit agreement, which is recorded in evidence.md as ACCEPTED-RISK.
 - `.factory/factory status` shows where the active feature stands. `.factory/factory gate` runs all static checks, architecture rules and tests.
+- Fixes to an earlier slice go into that commit (`sl goto` + `sl amend`, or `sl absorb`), not a "fixes" commit on top. You never push or submit (`sl pr submit`, `sl push`, `git push`).
 - Use the `factory` skill to drive the whole flow.
