@@ -5,7 +5,7 @@ feature: {{feature}}
 # Spec: {{feature}}
 
 ## Problem
-<!-- Who needs what, and why now. One paragraph. No solution yet. -->
+<!-- Who needs what, and why now. One paragraph. No solution yet. With an approved ideation.md, restate its decision here and keep its scope. -->
 
 ## Scope
 **In:**

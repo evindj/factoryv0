@@ -109,7 +109,10 @@ def load_approvals(root: Path) -> dict[str, Any]:
 
 
 # Approval chain, in order. Each document can only be approved once every earlier one is approved.
+# ideation.md is optional: when the feature has none, it counts as skipped and the chain starts at spec.md.
+IDEATION = "ideation.md"
 DOC_CHAIN = (
+    IDEATION,
     "spec.md",
     "verification.md",
     "design/architecture.md",
@@ -119,6 +122,7 @@ DOC_CHAIN = (
 )
 DOC_NAMES = {Path(d).stem: d for d in DOC_CHAIN}
 STAGES = [
+    "ideate",
     "spec",
     "verify-design",
     "architecture",
@@ -132,6 +136,9 @@ STAGES = [
     "done",
 ]
 DESIGN_DOCS = tuple(d for d in DOC_CHAIN if d.startswith("design/"))
+A_ROW = re.compile(r"^A-\d{2,}$")
+ASSUMPTION_STATUS = ("validated", "invalidated", "accepted", "open")
+IDEATION_DECISIONS = ("proceed", "drop")
 ARTIFACT_REQUIRED = ("design/api.md", "design/data.md")
 
 
@@ -189,7 +196,8 @@ def changed_upstream(root: Path, doc: Path) -> list[str]:
     if not isinstance(recorded, dict):
         return []
     current = upstream_digests(root, doc)
-    return [name for name, digest in current.items() if recorded.get(name) != digest]
+    # approvals made before a chain document existed (e.g. an optional ideation.md) recorded no digest for it
+    return [name for name, digest in current.items() if recorded.get(name, "") != digest]
 
 
 def describe_upstream_change(root: Path, spec_dir: Path, names: list[str]) -> str:
@@ -205,6 +213,8 @@ def describe_upstream_change(root: Path, spec_dir: Path, names: list[str]) -> st
 
 
 def is_approved(root: Path, doc: Path) -> tuple[bool, str]:
+    if doc.name == IDEATION and not doc.exists():
+        return True, "skipped (optional)"
     if not doc.exists():
         return False, f"{doc.relative_to(root)} does not exist"
     rel = str(doc.relative_to(root))
@@ -271,8 +281,13 @@ def table_rows(doc: Path, id_pattern: re.Pattern[str]) -> list[list[str]]:
 def doc_problems(spec_dir: Path, name: str) -> list[str]:
     """Structural problems that make a chain document unapprovable (beyond its approval status)."""
     doc = spec_dir / name
+    if name == IDEATION:
+        return ideation_problems(doc) if doc.exists() else []
     if not doc.exists():
         return [f"{name} does not exist"]
+    if name == "spec.md":
+        decision = frontmatter(spec_dir / IDEATION).get("decision", "").lower()
+        return ["ideation.md decided `drop`: this feature is not to be built"] if decision == "drop" else []
     if name not in DESIGN_DOCS:
         return []
     fm = frontmatter(doc)
@@ -296,6 +311,30 @@ def doc_problems(spec_dir: Path, name: str) -> list[str]:
         problems += [f"{name} artifact {a.relative_to(spec_dir)} does not exist" for a in arts if not a.exists()]
     if name == "design/oo.md" and not any(len(r) > 2 and r[2].lower() == "architecture" for r in rows):
         problems.append(f"{name} needs at least one DC-OO row with dimension `architecture` (ArchUnit / import-linter)")
+    return problems
+
+
+def ideation_problems(doc: Path) -> list[str]:
+    """ideation.md is approvable once it has a decision and every assumption was challenged and resolved."""
+    problems = []
+    decision = frontmatter(doc).get("decision", "").lower()
+    if decision not in IDEATION_DECISIONS:
+        problems.append("ideation.md frontmatter `decision:` must be `proceed` or `drop`")
+    rows = table_rows(doc, A_ROW)
+    if not rows:
+        problems.append("ideation.md has no A-NN assumption rows")
+    for row in rows:
+        aid, cells = row[0], [*row, "", "", "", "", "", "", ""]
+        risk, challenge, status = cells[3].lower(), cells[4], cells[6].lower()
+        if not challenge:
+            problems.append(f"ideation.md {aid} has no challenge (how could this assumption be wrong?)")
+        if status not in ASSUMPTION_STATUS:
+            problems.append(f"ideation.md {aid} status must be one of {', '.join(ASSUMPTION_STATUS)}")
+        elif status == "open" and risk == "high" and decision == "proceed":
+            problems.append(
+                f"ideation.md {aid} is a high-risk assumption still open: validate it, invalidate it, "
+                "or have the human accept the risk (`accepted`)"
+            )
     return problems
 
 
@@ -727,6 +766,27 @@ def _target_file(data: dict[str, Any]) -> Path | None:
     return p
 
 
+def code_lock_problems(root: Path, spec_dir: Path) -> list[str]:
+    """Why production code of the feature in `spec_dir` may not be edited yet (empty when it may)."""
+    problems = [
+        f"revision {r['id']} on {r['doc']} is open (from {r['from']}: {r['reason']})" for r in open_revisions(spec_dir)
+    ]
+    for name in DOC_CHAIN:
+        ok, why = is_approved(root, spec_dir / name)
+        if not ok:
+            problems.append(why)
+    if not problems:
+        for name in DOC_CHAIN:
+            problems += doc_problems(spec_dir, name)
+    if not problems and formal_required(spec_dir):
+        ok, why = formal_passed(spec_dir)
+        if not ok:
+            problems.append(why)
+    if not problems:
+        problems += [f"stack.md: {p}" for p in stack_problems(root, spec_dir)]
+    return problems
+
+
 def guard_edit(root: Path, file: Path) -> tuple[int, str]:
     """PreToolUse(Edit|Write|MultiEdit|NotebookEdit) policy."""
     try:
@@ -746,28 +806,13 @@ def guard_edit(root: Path, file: Path) -> tuple[int, str]:
             "Start one with the `factory` skill (spec -> verification design) or run "
             "`! .factory/factory spike` for throwaway exploration."
         )
-    problems = [
-        f"revision {r['id']} on {r['doc']} is open (from {r['from']}: {r['reason']})"
-        for r in open_revisions(state.spec_dir)
-    ]
-    for name in DOC_CHAIN:
-        ok, why = is_approved(root, state.spec_dir / name)
-        if not ok:
-            problems.append(why)
-    if not problems:
-        for name in DOC_CHAIN:
-            problems += doc_problems(state.spec_dir, name)
-    if not problems and formal_required(state.spec_dir):
-        ok, why = formal_passed(state.spec_dir)
-        if not ok:
-            problems.append(why)
-    if not problems:
-        problems += [f"stack.md: {p}" for p in stack_problems(root, state.spec_dir)]
+    problems = code_lock_problems(root, state.spec_dir)
     if problems:
         return BLOCK, (
             f"[factory] Blocked edit to production code {rel}. The approval gate is not satisfied:\n  - "
             + "\n  - ".join(problems)
-            + "\nFinish the spec, verification design and every design phase (and the formal spec if required),"
+            + "\nFinish the ideation (if any), spec, verification design and every design phase (and the formal"
+            " spec if required),"
             " then ask the human to approve them in order."
         )
     return OK, ""
@@ -1556,13 +1601,32 @@ def cmd_new(args: argparse.Namespace) -> int:
     d = specs / f"{(max(nums) + 1) if nums else 1:04d}-{slug}"
     d.mkdir()
     (d / "design").mkdir()
-    for name in ("spec.md", "verification.md", "evidence.md", "stack.md", REVISIONS, *DESIGN_DOCS):
+    names = ["spec.md", "verification.md", "evidence.md", "stack.md", REVISIONS, *DESIGN_DOCS]
+    for name in [IDEATION, *names] if args.ideate else names:
         (d / name).write_text((TEMPLATES / name).read_text().replace("{{feature}}", args.slug))
     state = State.load(root)
     state.active = str(d.relative_to(root))
-    state.extra["stage"] = "spec"
+    state.extra["stage"] = "ideate" if args.ideate else "spec"
     state.save()
     print(state.active)
+    return 0
+
+
+def cmd_ideate(_: argparse.Namespace) -> int:
+    """Add the optional ideation step to the active feature (before or after the spec was written)."""
+    root = _require_root()
+    state = State.load(root)
+    if not state.spec_dir:
+        sys.exit("no active feature; start one with `.factory/factory new <slug> --ideate`")
+    doc = state.spec_dir / IDEATION
+    if doc.exists():
+        sys.exit(f"{doc.relative_to(root)} already exists")
+    doc.write_text((TEMPLATES / IDEATION).read_text().replace("{{feature}}", state.spec_dir.name))
+    state.extra["stage"] = "ideate"
+    state.save()
+    print(doc.relative_to(root))
+    if str((state.spec_dir / "spec.md").relative_to(root)) in load_approvals(root):
+        print("the spec is already approved: once ideation.md is approved, the human re-confirms the spec")
     return 0
 
 
@@ -1642,7 +1706,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
     return 0
 
 
-DOC_STAGE = {"spec": "spec", "verification": "verify-design"}
+DOC_STAGE = {"ideation": "ideate", "spec": "spec", "verification": "verify-design"}
 
 
 def cmd_revise(args: argparse.Namespace) -> int:
@@ -1691,6 +1755,9 @@ def cmd_status(_: argparse.Namespace) -> int:
             doc = state.spec_dir / name
             applies = frontmatter(doc).get("applies", "") if name in DESIGN_DOCS else ""
             label = name + (" (n/a)" if applies.lower() == "no" else "")
+            if name == IDEATION and not doc.exists():
+                print(f"  {label:30} skipped (optional; add it with `.factory/factory ideate`)")
+                continue
             print(f"  {label:30} {is_approved(root, doc)[1]}")
             for problem in doc_problems(state.spec_dir, name):
                 print(f"  {'':30} ! {problem}")
@@ -1758,7 +1825,10 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_init)
     s = sub.add_parser("new", help="create docs/specs/NNNN-slug and make it active")
     s.add_argument("slug")
+    s.add_argument("--ideate", action="store_true", help="start with the optional ideation step (ideation.md)")
     s.set_defaults(fn=cmd_new)
+    s = sub.add_parser("ideate", help="add the optional ideation step (ideation.md) to the active feature")
+    s.set_defaults(fn=cmd_ideate)
     s = sub.add_parser("stage", help="record the current stage")
     s.add_argument(
         "stage",

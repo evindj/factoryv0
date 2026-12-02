@@ -425,6 +425,7 @@ def test_spike_mode_disables_guard_loudly(py_project: Path) -> None:
         "cd x && .factory/factory status; .factory/factory approve spec",
         "python3 /x/scripts/factory.py approve spec",
         ".factory/factory spike",
+        ".factory/factory approve ideation",
         "echo '{}' > .factory/approvals.json",
     ],
 )
@@ -1148,3 +1149,134 @@ def test_cpp_full_gate_green_with_clang_tools(built_cpp: Path) -> None:
     assert ok, report
     assert "✓ clang-format" in report
     assert "✓ clang-tidy" in report
+
+
+# ----------------------------------------------------------------------------- optional ideation
+
+IDEATION_HEADER = (
+    "| ID   | Assumption | Kind | Risk | Challenge | Evidence / test | Status |\n|---|---|---|---|---|---|---|\n"
+)
+
+
+def fill_ideation(spec_dir: Path, decision: str = "proceed", rows: list[str] | None = None) -> Path:
+    doc = spec_dir / "ideation.md"
+    set_frontmatter(doc, decision=decision)
+    if rows is None:
+        rows = [
+            "| A-01 | ops want dedup | value | high | maybe retries are rare | 3 incidents last quarter | validated |",
+            "| A-02 | memory set is enough | feasibility | low | restarts lose state | n/a | accepted |",
+        ]
+    text = doc.read_text()
+    start = text.index("| ID   | Assumption")
+    end = text.index("\n\n", start)
+    doc.write_text(text[:start] + IDEATION_HEADER + "\n".join(rows) + text[end:])
+    return doc
+
+
+def new_ideation_feature(root: Path) -> Path:
+    r = run_cli(root, "new", "dedup", "--ideate")
+    assert r.returncode == 0, r.stderr
+    spec_dir = root / factory.State.load(root).active  # type: ignore[operator]
+    fill_design(spec_dir)
+    return spec_dir
+
+
+def test_ideation_is_optional_and_skipped_by_default(py_project: Path) -> None:
+    spec_dir = approve_all(py_project)
+    assert not (spec_dir / "ideation.md").exists()
+    assert hook("pre", py_project, edit(py_project, "src/sample/dedup.py")).returncode == 0
+    assert "ideation.md                    skipped (optional" in run_cli(py_project, "status").stdout
+
+
+def test_new_with_ideate_starts_at_ideation_and_gates_the_spec(py_project: Path) -> None:
+    spec_dir = new_ideation_feature(py_project)
+    assert (spec_dir / "ideation.md").exists()
+    assert factory.State.load(py_project).extra["stage"] == "ideate"
+    r = run_cli(py_project, "approve", "spec")
+    assert r.returncode != 0
+    assert "ideation.md has not been approved" in r.stderr
+    fill_ideation(spec_dir)
+    approve(py_project, "ideation", *CHAIN)
+    assert hook("pre", py_project, edit(py_project, "src/sample/dedup.py")).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("decision", "rows", "problem"),
+    [
+        ("undecided", None, "`decision:` must be `proceed` or `drop`"),
+        ("proceed", [], "has no A-NN assumption rows"),
+        ("proceed", ["| A-01 | users want it | value | high |  | survey | validated |"], "A-01 has no challenge"),
+        ("proceed", ["| A-01 | users want it | value | high | maybe not | ? | maybe |"], "A-01 status must be one of"),
+        (
+            "proceed",
+            ["| A-01 | users want it | value | high | maybe not | ask 5 users | open |"],
+            "high-risk assumption",
+        ),
+    ],
+)
+def test_ideation_needs_challenged_and_resolved_assumptions(
+    py_project: Path, decision: str, rows: list[str] | None, problem: str
+) -> None:
+    spec_dir = new_ideation_feature(py_project)
+    fill_ideation(spec_dir, decision, rows)
+    r = run_cli(py_project, "approve", "ideation")
+    assert r.returncode != 0
+    assert problem in r.stderr
+
+
+def test_ideation_low_risk_open_and_accepted_high_risk_are_fine(py_project: Path) -> None:
+    spec_dir = new_ideation_feature(py_project)
+    fill_ideation(
+        spec_dir,
+        rows=[
+            "| A-01 | users want it | value | high | maybe not | human takes the risk | accepted |",
+            "| A-02 | p99 is fine | feasibility | low | big ids | benchmark later | open |",
+        ],
+    )
+    approve(py_project, "ideation")
+
+
+def test_drop_decision_blocks_the_spec(py_project: Path) -> None:
+    spec_dir = new_ideation_feature(py_project)
+    fill_ideation(spec_dir, "drop", ["| A-01 | users want it | value | high | they use the CLI | logs | invalidated |"])
+    approve(py_project, "ideation")
+    r = run_cli(py_project, "approve", "spec")
+    assert r.returncode != 0
+    assert "decided `drop`" in r.stderr
+
+
+def test_ideation_added_after_spec_requires_reconfirming_it(py_project: Path) -> None:
+    spec_dir = approve_all(py_project)
+    r = run_cli(py_project, "ideate")
+    assert r.returncode == 0, r.stderr
+    assert "re-confirms the spec" in r.stdout
+    target = edit(py_project, "src/sample/dedup.py")
+    assert "ideation.md has not been approved" in hook("pre", py_project, target).stderr
+    fill_ideation(spec_dir)
+    approve(py_project, "ideation")
+    r = run_cli(py_project, "approve", "spec")
+    assert r.returncode != 0
+    assert "approved before these earlier documents changed" in r.stderr
+    assert "ideation.md" in r.stderr
+    approve(py_project, *(f"{d} --yes" for d in CHAIN))
+    assert hook("pre", py_project, target).returncode == 0
+
+
+def test_approvals_recorded_before_ideation_existed_stay_valid(py_project: Path) -> None:
+    approve_all(py_project)
+    path = factory.approvals_path(py_project)
+    approvals = json.loads(path.read_text())
+    for rec in approvals.values():
+        rec["upstream"].pop("ideation.md", None)
+    path.write_text(json.dumps(approvals))
+    assert hook("pre", py_project, edit(py_project, "src/sample/dedup.py")).returncode == 0
+
+
+def test_revise_ideation_loops_back_to_ideate(py_project: Path) -> None:
+    spec_dir = new_ideation_feature(py_project)
+    fill_ideation(spec_dir)
+    approve(py_project, "ideation", *CHAIN)
+    r = run_cli(py_project, "revise", "ideation", "--from", "api", "nobody needs the bulk endpoint")
+    assert r.returncode == 0, r.stderr
+    assert factory.State.load(py_project).extra["stage"] == "ideate"
+    assert hook("pre", py_project, edit(py_project, "src/sample/dedup.py")).returncode == 2

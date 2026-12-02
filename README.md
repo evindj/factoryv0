@@ -4,11 +4,13 @@ A Claude Code plugin for writing Python, Java and C++ software with high confide
 Each feature goes through gated stages, and hooks enforce the gates, so they don't depend on the model remembering to follow them.
 
 ```
-spec ─▶ verification ─▶ architecture+resiliency ─▶ API ─▶ data ─▶ OO ─▶ [formal] ─▶ stack ─▶ TDD ─▶ evidence
-(what)  (how we'll KNOW   (components, failure     (contract (schema  (types,  (TLA+)   (red→   (proof per
-         it's right)       modes, timeouts, retries) artifact) artifact) layers)           green)   V/DC row)
-   every arrow before TDD is a human approval; any later stage can loop back to any earlier document
+[ideation] ─▶ spec ─▶ verification ─▶ architecture ─▶ API  ─▶ data   ─▶ OO     ─▶ [formal] ─▶ stack   ─▶ TDD   ─▶ evidence
+why; worth    what    how we'll       components,     API     data      types,    TLA+        slices     red →    proof per
+it? (opt.)            KNOW            failures        file    schema    layers                ~400 ln    green    V/DC row
+every arrow up to OO is a human approval; any later stage can loop back to any earlier document
 ```
+
+**Optional ideation comes first.** Before anything is specified, an `assumption-challenger` subagent and Claude challenge the idea itself: is the problem real and for whom, what must be true for it to be worth building (each assumption challenged, then validated, invalidated or explicitly accepted), what are the alternatives (including doing nothing and a smaller version), and what is out of scope. It ends in `ideation.md` with a `proceed` or `drop` decision that you approve. Skip it for small, clear changes.
 
 **Verification design comes before design and TDD.** For each acceptance criterion you brainstorm every way to prove it: functional, property-based, edge cases, contracts, static/architecture, concurrency, non-functional, mutation strength and manual checks. Then you do an adversarial pass: *"how could this be wrong and still pass?"*. Only then are tests written. When the design involves distributed protocols, concurrency or non-trivial state machines, a **formal specification** (TLA+/Alloy) is written and model-checked before any code. Each of its properties is then linked to a code-level check.
 
@@ -66,14 +68,15 @@ Claude writes the spec and asks you to approve it. You review it and run:
 ! .factory/factory approve spec
 ```
 
-The same goes for `verification`, `architecture`, `api`, `data` and `oo`, in that order. The `!` prefix matters: approvals are human-only, and hooks block Claude from approving its own work. Editing a document (or a design artifact) after approval invalidates the approval. Re-approving an earlier document invalidates every later one.
+The same goes for `verification`, `architecture`, `api`, `data` and `oo`, in that order. With the optional ideation step (`/software-factory:factory ideate: <idea>`), `ideation` comes first. The `!` prefix matters: approvals are human-only, and hooks block Claude from approving its own work. Editing a document (or a design artifact) after approval invalidates the approval. Re-approving an earlier document invalidates every later one.
 
 | Command (`.factory/factory …`) | Who | What |
 |---|---|---|
 | `status` | anyone | active feature, approvals, formal and evidence status |
-| `new <slug>` | Claude | create `docs/specs/NNNN-slug/` (spec, verification, `design/*`, `stack.md`, `revisions.md`, evidence) from templates |
-| `stage <name>` | Claude | record the current stage (`spec`, `verify-design`, `architecture`, `api`, `data`, `oo`, `formal`, `stack`, `tdd`, `evidence`, `done`) |
-| `approve spec\|verification\|architecture\|api\|data\|oo [--yes]` | **human** | in order; validates the doc, then records the sha256 of the doc plus its artifacts. A changed doc needs an open revision. `--yes` re-confirms an unchanged doc after upstream changes |
+| `new <slug>` | Claude | create `docs/specs/NNNN-slug/` (spec, verification, `design/*`, `stack.md`, `revisions.md`, evidence) from templates; `--ideate` also creates `ideation.md` and starts at the `ideate` stage |
+| `ideate` | Claude | add the optional `ideation.md` to the active feature |
+| `stage <name>` | Claude | record the current stage (`ideate`, `spec`, `verify-design`, `architecture`, `api`, `data`, `oo`, `formal`, `stack`, `tdd`, `evidence`, `done`) |
+| `approve ideation\|spec\|verification\|architecture\|api\|data\|oo [--yes]` | **human** | in order (ideation only when the feature has one; `decision: drop` blocks the spec; a high-risk assumption can't stay `open`); validates the doc, then records the sha256 of the doc plus its artifacts. A changed doc needs an open revision. `--yes` re-confirms an unchanged doc after upstream changes |
 | `revise <doc> --from <stage> "<why>"` | Claude | reopen an approved doc (the loop back); logged in `revisions.md`; blocks code until re-approved |
 | `spike` / `spike --off` | **human** | escape hatch for exploration (loudly disables the edit guard) |
 | `gate` | anyone | the full gate of the detected stacks: format check, lint, types, build, architecture rules, tests (see the Stop hook below) |
@@ -114,9 +117,9 @@ Override commands and stack sizes per project in `.factory/config.json`:
 ## Layout
 ```
 .claude-plugin/plugin.json   hooks/hooks.json   scripts/factory.py (stdlib only)
-skills/   factory · spec · verify-design · design-architecture · design-api · design-data · design-oo · formal-spec · stack · tdd · evidence
-agents/   verification-designer · architecture-designer · api-designer · data-designer · oo-designer · design-reviewer · spec-modeler · test-auditor · design-auditor
-templates/  spec · verification · stack · revisions · evidence · CLAUDE.md.snippet
+skills/   factory · ideate · spec · verify-design · design-architecture · design-api · design-data · design-oo · formal-spec · stack · tdd · evidence
+agents/   assumption-challenger · verification-designer · architecture-designer · api-designer · data-designer · oo-designer · design-reviewer · spec-modeler · test-auditor · design-auditor
+templates/  ideation · spec · verification · stack · revisions · evidence · CLAUDE.md.snippet
             design/ (four design templates + openapi.yaml / schema.sql starters)
             python/ · java/{maven,gradle} · cpp/cmake · formal/
 fixtures/   python-sample · java-maven-sample · java-gradle-sample · cpp-cmake-sample · formal-sample

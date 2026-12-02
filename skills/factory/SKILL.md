@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Drive a feature through the verification-first software factory (spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → stack plan → TDD as small Sapling commits → evidence), every design stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Python, Java or C++ (CMake) project.
+description: Drive a feature through the verification-first software factory (optional ideation → spec → verification design → architecture/resiliency → API → data → OO design → optional formal spec → stack plan → TDD as small Sapling commits → evidence), every design stage gated by human approval. Use when the user asks to build, add, change or fix behaviour in a project that has a .factory/ directory, or says "/factory <feature>". Also use to enable the factory in a new Python, Java or C++ (CMake) project.
 ---
 
 # Software factory orchestrator
@@ -21,6 +21,7 @@ Each stage ends at a gate. Do not start the next stage until the gate passes. An
 
 | # | Stage | Skill | Output | Gate |
 |---|-------|-------|--------|------|
+| 0 | ideate (optional) | `ideate` | `ideation.md`: problem, outcome, challenged assumptions, alternatives, decision | `! .factory/factory approve ideation` |
 | 1 | spec | `spec` | `spec.md` | `! .factory/factory approve spec` |
 | 2 | verify-design | `verify-design` | `verification.md` (V-rows, from the spec only) | `! .factory/factory approve verification` |
 | 3a | architecture | `design-architecture` | `design/architecture.md` (+ formal decision) | `! .factory/factory approve architecture` |
@@ -42,9 +43,9 @@ Every design phase is approved, even one that doesn't apply: it then says `appli
 The first approvals go forward in order. But later work often shows that an earlier decision is wrong, so the gates form a loop:
 
 ```
- spec → verification → architecture → api → data → oo → design review → [formal] → TDD → evidence
-   ▲          ▲              ▲          ▲      ▲     │        │               │        │
-   └──────────┴──────────────┴──────────┴──────┴─────┴────────┴───────────────┴────────┘
+ [ideation] → spec → verification → architecture → api → data → oo → design review → [formal] → TDD → evidence
+      ▲          ▲          ▲              ▲          ▲      ▲     │        │               │        │
+      └──────────┴──────────┴──────────────┴──────────┴──────┴─────┴────────┴───────────────┴────────┘
                         revise <doc> --from <stage> "<why>"
 ```
 
@@ -58,6 +59,8 @@ A later phase never works around a flawed earlier decision. It loops back.
 
 Start a feature with `.factory/factory new <slug>`. This creates `docs/specs/NNNN-slug/` from templates and makes it active.
 
+**Ideation is optional.** Offer it (in one line) when the request is vague, names a solution without a problem, is large, or is a new capability; skip it for small, clear changes. Start with `new <slug> --ideate`, or add it later with `.factory/factory ideate`. Once `ideation.md` exists it is the first document in the chain: it must be approved before the spec, and `decision: drop` stops the feature.
+
 ## Hard rules
 - **Never approve your own work.** Approvals are the human's: hooks block you from running `approve`/`spike` or writing `.factory/approvals.json`. When a document is ready, summarise it in a few lines and ask the user to run the command with the `!` prefix.
 - Editing an approved document invalidates its approval. Ask for re-approval if you had to change it, and say what changed.
@@ -68,6 +71,7 @@ Start a feature with `.factory/factory new <slug>`. This creates `docs/specs/NNN
 - Spike mode (`! .factory/factory spike`) is the human's escape hatch for exploration. Code written in a spike must go through the full flow before it ships.
 
 ## Subagents
+- `assumption-challenger`: during ideation, attacks the idea's assumptions, alternatives and scope before you ask for approval.
 - `verification-designer`: adversarial review of verification.md before you ask for approval.
 - `architecture-designer`, `api-designer`, `data-designer`, `oo-designer`: draft each design document and its artifacts. Review the draft yourself before asking for approval.
 - `spec-modeler`: writes and model-checks formal specs in stage 3e.

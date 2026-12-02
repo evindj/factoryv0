@@ -3,6 +3,7 @@
 
 This project uses the `software-factory` plugin. Feature work always goes through these gated stages, each approved by the human in order:
 
+0. **Ideation (optional)**: `ideation.md` challenges the idea before it is specified: problem, outcome, assumptions (each challenged and resolved), alternatives including doing nothing, and a `proceed`/`drop` decision. When it exists, it is approved first.
 1. **Spec**: `docs/specs/NNNN-slug/spec.md` with testable acceptance criteria.
 2. **Verification design**: `verification.md`, derived from the spec only. Brainstorm *every* way each criterion will be proven, then do an adversarial "how could this be wrong and still pass?" pass.
 3. **Design**, one phase at a time, each in `design/` with its own design-conformance checks (`DC-*` rows):
@@ -22,7 +23,7 @@ Rules:
 - Production code is blocked until all six documents are approved (spec, verification, architecture, api, data, oo) and `stack.md` is valid. Tests, docs and specs are always editable.
 - **Approval loop:** when a later stage finds a flaw in an approved document, loop back. Run `.factory/factory revise <doc> --from <stage> "<why>"` (recorded in `revisions.md`; it blocks code). Then fix the doc, and ask the human to re-approve it and re-confirm the later docs (`approve <doc> --yes`). Never work around a flawed earlier decision.
 - Editing an approved document or its artifacts invalidates its approval. Re-approving a changed document needs an open revision.
-- You never approve your own work. Ask the user to run `! .factory/factory approve <spec|verification|architecture|api|data|oo>`.
+- You never approve your own work. Ask the user to run `! .factory/factory approve <ideation|spec|verification|architecture|api|data|oo>`.
 - If the code can't follow the design, stop and revise the design document (re-approval). Don't silently diverge.
 - Never weaken a check to make it pass (skipping tests, lowering types, `# type: ignore`, `@Disabled`, `GTEST_SKIP`, `NOLINT`, sanitizer suppressions, deleting assertions) without the user's explicit agreement, which is recorded in evidence.md as ACCEPTED-RISK.
 - `.factory/factory status` shows where the active feature stands. `.factory/factory gate` runs all static checks, architecture rules and tests.

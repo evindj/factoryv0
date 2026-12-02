@@ -7,7 +7,8 @@ description: Write or revise the feature spec (docs/specs/NNNN-slug/spec.md) wit
 
 Goal: a short spec whose acceptance criteria are precise enough that verification can be designed against them.
 
-1. If no feature is active, run `.factory/factory new <slug>` and `.factory/factory stage spec`.
+1. If no feature is active, run `.factory/factory new <slug>` and `.factory/factory stage spec`. If the request is vague or solution-first, offer the optional `ideate` stage first.
+   If the feature has an approved `ideation.md`, write the spec from its **Decision**: same problem, outcome and scope. Each `accepted` assumption becomes a constraint, a non-goal or an item in the failure model, so it stays visible. Don't widen the scope ideation settled on; if the spec needs to, loop back with `revise ideation`.
 2. Read the relevant code first. Ground the spec in what exists: interfaces, data types, current behaviour, existing tests.
 3. Fill `spec.md`:
    - **Problem**: who needs what, and why. No solution.
