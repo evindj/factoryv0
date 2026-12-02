@@ -136,6 +136,7 @@ STAGES = [
     "done",
 ]
 DESIGN_DOCS = tuple(d for d in DOC_CHAIN if d.startswith("design/"))
+PRE_CODE_STAGES = frozenset(STAGES[: STAGES.index("tdd")])  # ideate .. stack: no production code yet
 A_ROW = re.compile(r"^A-\d{2,}$")
 ASSUMPTION_STATUS = ("validated", "invalidated", "accepted", "open")
 IDEATION_DECISIONS = ("proceed", "drop")
@@ -929,6 +930,17 @@ def cmd_hook_stop(_: argparse.Namespace) -> int:
     if root is None:
         return OK
     state = State.load(root)
+    if (
+        state.mode != "spike"
+        and state.spec_dir
+        and state.extra.get("stage") in PRE_CODE_STAGES
+        and code_lock_problems(root, state.spec_dir)
+    ):
+        # Design stages: production code is still locked by the edit guard, so there is nothing for the
+        # gate to verify yet (and in a fresh project it cannot pass). The gate resumes once code unlocks.
+        state.stop_blocks = 0
+        state.save()
+        return OK
     fp = worktree_fingerprint(root)
     if fp and fp == state.extra.get("last_green") and state.extra.get("stage") != "evidence":
         return OK  # nothing changed since the last green gate (e.g. a Q&A turn)

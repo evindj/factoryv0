@@ -534,6 +534,33 @@ def test_stop_gate_skips_when_tree_unchanged_since_green(py_project: Path, monke
     assert hook("stop", py_project, {}).returncode == 2
 
 
+@pytest.mark.parametrize("stage", ["spec", "architecture", "oo", "formal"])
+def test_stop_gate_skipped_while_code_is_locked_in_design_stages(py_project: Path, stage: str) -> None:
+    """Design stages: no production code can exist yet, so a failing gate must not loop the turn."""
+    new_feature(py_project)
+    run_cli(py_project, "stage", stage)
+    (py_project / ".factory/config.json").write_text(json.dumps({"commands": {"gate": ["false"]}}))
+    (py_project / "pyproject.toml").write_text("[project]\nname = 'x'\n")  # e.g. import-linter contracts in oo
+    codes = [hook("stop", py_project, {}).returncode for _ in range(factory.MAX_STOP_BLOCKS + 1)]
+    assert codes == [0] * (factory.MAX_STOP_BLOCKS + 1)
+
+
+def test_stop_gate_runs_in_design_stage_once_code_is_unlocked(py_project: Path) -> None:
+    """Claiming a design stage must not dodge the gate when production code can already be edited."""
+    approve_all(py_project)
+    assert not factory.code_lock_problems(py_project, factory.State.load(py_project).spec_dir)  # type: ignore[arg-type]
+    run_cli(py_project, "stage", "oo")
+    (py_project / ".factory/config.json").write_text(json.dumps({"commands": {"gate": ["false"]}}))
+    assert hook("stop", py_project, {}).returncode == 2
+
+
+def test_stop_gate_runs_in_tdd_stage(py_project: Path) -> None:
+    new_feature(py_project)
+    run_cli(py_project, "stage", "tdd")
+    (py_project / ".factory/config.json").write_text(json.dumps({"commands": {"gate": ["false"]}}))
+    assert hook("stop", py_project, {}).returncode == 2
+
+
 def test_stop_gate_gives_up_after_max_blocks(py_project: Path) -> None:
     (py_project / ".factory/config.json").write_text(json.dumps({"commands": {"gate": ["false"]}}))
     codes = [hook("stop", py_project, {}).returncode for _ in range(factory.MAX_STOP_BLOCKS + 1)]
